@@ -1,0 +1,85 @@
+name: Update README Status
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "README.md"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-readme-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update-readme:
+    runs-on: ubuntu-latest
+    # Skip bot-authored commits to prevent infinite push loops
+    if: github.actor != 'github-actions[bot]'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Update README auto-status block
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          SHORT_SHA: ${{ github.event.after }}
+          BRANCH_REF: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 - <<'EOF'
+          import os, pathlib, subprocess
+
+          readme_path = pathlib.Path("README.md")
+          if not readme_path.exists():
+              raise SystemExit("README.md not found")
+
+          start_marker = "<!-- AUTO-STATUS:START -->"
+          end_marker = "<!-- AUTO-STATUS:END -->"
+          content = readme_path.read_text(encoding="utf-8")
+
+          if start_marker not in content or end_marker not in content:
+              raise SystemExit("Missing AUTO-STATUS markers in README.md")
+
+          short_sha = os.environ["COMMIT_SHA"][:7]
+          branch = os.environ["BRANCH_REF"]
+          run_id = os.environ["RUN_ID"]
+
+          recent_commits = subprocess.check_output(
+              ["git", "log", "-n", "5", "--pretty=format:- `%h` %s (%an)"],
+              text=True,
+          ).strip()
+
+          block = (
+              f"{start_marker}\n"
+              f"- **Branch:** `{branch}`\n"
+              f"- **Latest Commit:** `{short_sha}`\n"
+              f"- **Workflow Run:** `#{run_id}`\n\n"
+              f"### Recent Changes\n{recent_commits}\n"
+              f"{end_marker}"
+          )
+
+          before, rest = content.split(start_marker, 1)
+          _, after = rest.split(end_marker, 1)
+          readme_path.write_text(before + block + after, encoding="utf-8")
+          EOF
+
+      - name: Commit and push if README changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --quiet -- README.md; then
+            echo "No README changes to commit."
+            exit 0
+          fi
+
+          git add README.md
+          git commit -m "docs: sync README auto-status block [skip ci]"
+          git pull --rebase origin "${{ github.ref_name }}"
+          git push origin "HEAD:${{ github.ref_name }}"
