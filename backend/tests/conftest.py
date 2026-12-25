@@ -13,12 +13,15 @@ from sqlalchemy.pool import StaticPool
 
 os.environ["ENVIRONMENT"] = "test"
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["ALLOW_PUBLIC_REGISTRATION"] = "true"
 os.environ["ENRICHMENT_LIVE_HTTP_ENABLED"] = "false"
+os.environ["ML_ENABLED"] = "false"
 os.environ["LLM_ENABLED"] = "false"
 
 from app.database import models  # noqa: E402, F401
 from app.database.session import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.security.rate_limit import reset_login_rate_limits  # noqa: E402
 
 
 @pytest.fixture()
@@ -45,6 +48,13 @@ def db_session() -> Generator[Session, None, None]:
         session.close()
         Base.metadata.drop_all(bind=engine)
         engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter() -> Generator[None, None, None]:
+    reset_login_rate_limits()
+    yield
+    reset_login_rate_limits()
 
 
 @pytest.fixture()

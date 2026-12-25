@@ -7,7 +7,14 @@ from sqlalchemy.orm import Session
 
 from app.agents.remediation_assistant import run_remediation_assistant
 from app.api.deps import require_perm
-from app.database.models import Asset, EnrichmentRecord, Finding, RemediationTask, RiskScore
+from app.database.models import (
+    Asset,
+    EnrichmentRecord,
+    Finding,
+    RemediationStatus,
+    RemediationTask,
+    RiskScore,
+)
 from app.database.schemas import (
     CreateTicketRequest,
     RemediationApprovalRequest,
@@ -16,7 +23,7 @@ from app.database.schemas import (
     RemediationUpdate,
 )
 from app.database.session import get_db
-from app.security.authorization import Permission
+from app.security.authorization import Permission, require_permission
 from app.security.tenant_scope import TenantContext, get_scoped_or_404
 from app.services import remediation_service
 
@@ -30,7 +37,11 @@ def create_remediation(
     db: Session = Depends(get_db),
 ):
     finding = get_scoped_or_404(db, Finding, payload.finding_id, ctx.organization_id, "Finding")
-    asset = db.query(Asset).filter(Asset.id == finding.asset_id).first()
+    asset = (
+        db.query(Asset)
+        .filter(Asset.id == finding.asset_id, Asset.organization_id == ctx.organization_id)
+        .first()
+    )
     enrichment = (
         db.query(EnrichmentRecord)
         .filter(
@@ -134,6 +145,8 @@ def update_remediation(
     ctx: TenantContext = Depends(require_perm(Permission.UPDATE_REMEDIATION_STATUS)),
     db: Session = Depends(get_db),
 ):
+    if payload.status in (RemediationStatus.VERIFIED, RemediationStatus.CLOSED):
+        require_permission(ctx.role, Permission.VERIFY_CLOSURE)
     try:
         return remediation_service.update_remediation_task(
             db,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import signal
 import time
 
 from app.database.session import SessionLocal
@@ -30,13 +31,25 @@ def process_one_enrichment_job() -> bool:
     return True
 
 
+_RUNNING = True
+
+
+def _handle_shutdown(signum: int, _frame: object) -> None:
+    global _RUNNING
+    logger.info("Received signal %s; shutting down enrichment worker gracefully.", signum)
+    _RUNNING = False
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    signal.signal(signal.SIGTERM, _handle_shutdown)
+    signal.signal(signal.SIGINT, _handle_shutdown)
     logger.info("Cortex enrichment worker started on queue '%s'.", QUEUE_NAME)
-    while True:
+    while _RUNNING:
         processed = process_one_enrichment_job()
         if not processed:
             time.sleep(1.0)
+    logger.info("Cortex enrichment worker stopped cleanly.")
 
 
 if __name__ == "__main__":

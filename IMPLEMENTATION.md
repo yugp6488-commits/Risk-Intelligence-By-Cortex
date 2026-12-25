@@ -7,11 +7,11 @@
 
 ## 1. Current Status & Last Update
 
-- **Last Updated:** `2026-12-25T17:27+05:30`
+- **Last Updated:** `2026-12-25T18:40+05:30`
 - **Active Branch / Repo Root:** `e:\cortex-risk-intelligence` (new modular monolith created under `backend/`)
 - **Roadmap Status (8-Phase Architecture Blueprint):**
   - Phase 1 (Discovery & Contracts): **Completed** — blueprint contradictions resolved, typed Pydantic/ORM/agent contracts defined.
-  - Phase 2 (Foundation): **Completed** — FastAPI skeleton, SQLAlchemy 2.0 ORM, Alembic `0001_initial_schema`, bcrypt/JWT auth, RBAC, tenant scoping, hash-chained audit logger, `Dockerfile` & `docker-compose.yml` (PostgreSQL 16 + Redis 7).
+  - Phase 2 (Foundation): **Completed & Hardened (Phase 1 Auth/Config + Phase 2 Runtime/Container Hygiene)** — FastAPI skeleton, fail-fast non-dev config validation (`SECRET_KEY`, `DEBUG=False`, explicit `CORS_ORIGINS`), `ALLOW_PUBLIC_REGISTRATION=false` default, Redis/in-memory login rate limiter (`429`), security headers + HSTS + `413` body size guard, SQLAlchemy 2.0 ORM, Alembic `0001_initial_schema`, bcrypt/JWT auth, audited RBAC & tenant scoping across every mutation route, hash-chained audit logger, production-safe non-root `Dockerfile` (no `--reload`, `exec uvicorn`, worker count & graceful shutdown), `.dockerignore`, hardened `docker-compose.yml` (PG 16 + Redis 7 + API/worker healthchecks & `stop_grace_period`), `SIGTERM`/`SIGINT` graceful worker shutdown, and split `requirements.txt` (runtime) / `requirements-dev.txt` (test/lint).
   - Phase 3 (Ingestion & Normalization): **Completed** — CSV/JSON adapters, idempotency keys, SHA-256 deduplication, separate `raw_finding_payloads` provenance, `quarantined_records`, auto-created asset missing-context flags.
   - Phase 4 (Enrichment): **Completed (offline-safe default)** — NVD/CISA KEV/EPSS live HTTP adapters behind `ENRICHMENT_LIVE_HTTP_ENABLED=false`, offline `override_intel` bundle support, freshness timestamps, explicit missing-data flags & source errors.
   - Phase 5 (Baseline Scoring): **Completed** — Transparent weighted baseline scorer (`services/scoring_service.py`), versioned policy weights/thresholds, confidence indicators, priority queue endpoint.
@@ -20,9 +20,11 @@
   - Phase 8 (Validation & Deploy): **In Progress** — Unit/integration tests & Ruff pass locally on SQLite; live PostgreSQL/Redis Docker integration, XGBoost/LightGBM/SHAP runtime training, load testing, and staging deployment remain.
 
 ### Active Assumptions & Environment Notes
-- The pre-existing `.venv` contains core backend deps (`fastapi`, `sqlalchemy`, `psycopg`, `alembic`, `bcrypt`, `python-jose`, `httpx`, `pytest`, `pytest-cov`, `ruff`). It does **not** yet include optional ML/queue packages (`redis`, `numpy`, `pandas`, `scikit-learn`, `xgboost`, `lightgbm`, `shap`, `joblib`, `langgraph`), which are documented in `backend/requirements-ml.txt` (and `redis` in `backend/requirements.txt`).
-- Pre-existing empty scaffolding under `services/`, `apps/`, `docs/`, `infra/`, `tests/` was left untouched for safety; active implementation lives in `backend/`.
-- External threat-intel HTTP calls (`ENRICHMENT_LIVE_HTTP_ENABLED`) and LLM calls (`LLM_ENABLED`) default to `false` for deterministic, air-gapped, safe execution.
+- The pre-existing root `.venv` contains core runtime and dev deps (`fastapi`, `sqlalchemy`, `psycopg`, `alembic`, `bcrypt`, `python-jose`, `httpx`, `pytest`, `pytest-cov`, `ruff`). It does **not** yet include optional ML/queue packages (`redis`, `numpy`, `pandas`, `scikit-learn`, `xgboost`, `lightgbm`, `shap`, `joblib`, `langgraph`), which are documented in `backend/requirements-ml.txt` (and `redis` in `backend/requirements.txt`).
+- **Repo Hygiene / Cleanup Candidates (NOT deleted — awaiting user confirmation):**
+  - `services/api/.venv` (~**127.2 MB**, created `2026-12-12 11:15` before the root `.venv`) exists but is **unreferenced** anywhere in `backend/`, `README.md`, `IMPLEMENTATION.md`, or `SESSION_LOG.md`.
+  - Pre-existing empty scaffolding under `services/`, `apps/`, `docs/`, `infra/`, `tests/` remains untouched; active implementation lives in `backend/`.
+- External threat-intel HTTP calls (`ENRICHMENT_LIVE_HTTP_ENABLED`), ML (`ML_ENABLED`), and LLM calls (`LLM_ENABLED`) all default to `false` for deterministic, air-gapped, safe execution.
 
 ---
 
@@ -42,6 +44,7 @@
 | `backend/app/security/authorization.py` | RBAC `Permission` enum & role matrix (`admin`, `security_manager`, `analyst`, `asset_owner`, `viewer`) |
 | `backend/app/security/tenant_scope.py` | `TenantContext`, query scoping predicate, `get_scoped_or_404`, cross-tenant guard |
 | `backend/app/security/audit.py` | Append-only SHA-256 hash-chained `AuditLog` writer + integrity verifier |
+| `backend/app/security/rate_limit.py` | Redis-backed (with in-memory sliding-window fallback) login rate-limit / brute-force guard |
 | `backend/app/api/deps.py` | FastAPI Bearer auth dependency + `require_perm` RBAC dependency factory |
 | `backend/app/api/auth.py` | `/auth/register`, `/auth/login`, `/auth/me`, `/auth/users` |
 | `backend/app/api/assets.py` | CRUD & search for `/assets` |
@@ -74,12 +77,12 @@
 | `backend/app/integrations/cloud_inventory/base.py` | Read-only cloud inventory connector contract & safe stub |
 | `backend/app/integrations/cmdb/base.py` | Read-only CMDB lookup contract & safe stub |
 | `backend/app/integrations/ticketing/base.py` | Approval-gated ticketing interface & deterministic `jira_stub` |
-| `backend/app/workers/{queue,ingestion_worker,enrichment_worker}.py` | Redis queue with in-memory fallback & worker loops |
-| `backend/tests/conftest.py` & 6 test modules | Pytest suite covering auth/tenancy, ingestion, enrichment/scoring, ML, agents/guardrails, remediation/reports |
+| `backend/app/workers/{queue,ingestion_worker,enrichment_worker}.py` | Redis queue with in-memory fallback & worker loops with graceful `SIGTERM`/`SIGINT` shutdown |
+| `backend/tests/conftest.py` & 7 test modules | Pytest suite covering auth/tenancy, Phase 1 hardening, ingestion, enrichment/scoring, ML plug-in, agents/guardrails, remediation/reports |
 | `backend/alembic.ini` | Alembic CLI configuration |
-| `backend/requirements.txt` & `requirements-ml.txt` | Core backend & optional ML/LangGraph dependencies |
-| `backend/pyproject.toml` | Ruff & Pytest configuration |
-| `backend/Dockerfile`, `docker-compose.yml`, `.env.example` | Non-root container image + PG 16 + Redis 7 + API + worker compose stack |
+| `backend/requirements.txt`, `requirements-dev.txt`, `requirements-ml.txt` | Runtime-only deps (reproducible bounds), dev/test/lint deps, and optional ML/LangGraph deps |
+| `backend/pyproject.toml` | Ruff & Pytest configuration (including upstream Starlette/httpx deprecation warning filter) |
+| `backend/Dockerfile`, `.dockerignore`, `docker-compose.yml`, `.env.example` | Non-root runtime image (no `--reload`, `exec uvicorn`, graceful shutdown), build exclusions, PG 16 + Redis 7 + API + worker compose stack with healthchecks, and fail-closed env template |
 | `IMPLEMENTATION.md`, `SESSION_LOG.md`, `README.md` | Cross-AI handoff ledger, session audit trail, repo overview |
 
 ---
@@ -129,18 +132,19 @@
 
 ## 4. Test & Verification Snapshot
 
-- **Ruff (`ruff check app tests`):** `All checks passed!` (0 warnings/errors).
-- **Pytest (`pytest backend/tests --cov=backend/app`):** **13 passed, 0 failed** in 3.90s (**80% total coverage**; `scoring_service.py` 97%, `prioritization_explainer.py` 100%, `ml/predict.py` 76%).
-  - Verified: `ML_ENABLED=false` → `ml_status="disabled"`; `ML_ENABLED=true` without artifact → baseline score + `ml_status="placeholder_no_artifact"` + warning flag; dropping mock `manifest.json` + `model.json` into `artifacts/` loads via `/api/v1/findings/{id}/prioritize` with zero route changes; incompatible `feature_schema_version` safely falls back to `PlaceholderPredictor`.
-  - Lower coverage / untested areas (known gaps):
-    - Live HTTP enrichment branches in `enrichment_service.py` (52% — tested offline + override bundle; live NVD/KEV/EPSS need mocked HTTP unit tests).
-    - `workers/queue.py`, `workers/ingestion_worker.py`, `workers/enrichment_worker.py` (0% — unit tests pending).
-    - `api/findings.py` `decisions` endpoint (override_priority / sla_exception routes not yet directly hit by API test).
-    - `integrations/cloud_inventory`, `integrations/cmdb` stubs (0%).
+- **Ruff (`ruff check backend\app backend\tests`):** `All checks passed!` (0 warnings/errors).
+- **Pytest (`python -m pytest backend\tests -c backend\pyproject.toml`):** **19 passed, 0 failed, 0 warnings** in 4.91s (upstream `StarletteDeprecationWarning` for `httpx` vs `httpx2` isolated in `pyproject.toml`).
+- **Docker Compose YAML (`yaml.safe_load`):** Validated services `['postgres', 'redis', 'api', 'worker']`.
+- **Docker / PostgreSQL / Alembic Smoke Status:** **Pending host execution** — `docker compose` CLI could not run inside the agent sandbox (`open C:\Users\yugpa\.docker\config.json: Access is denied.`). Note: fresh databases create `risk_scores.ml_status` via `0001_initial_schema.py`; any pre-existing PostgreSQL DB created before Session 002 needs a follow-up migration adding `risk_scores.ml_status VARCHAR(40) NOT NULL DEFAULT 'disabled'`.
+  - Verified: `ML_ENABLED=false` → `ml_status="disabled"`; `ML_ENABLED=true` without artifact → baseline score + `ml_status="placeholder_no_artifact"` + warning flag; dropping mock `manifest.json` + `model.json` into `artifacts/` loads via `/api/v1/findings/{id}/prioritize` with zero route changes; incompatible `feature_schema_version` safely falls back to `PlaceholderPredictor`; Phase 1 fail-fast config validation, closed registration (`403`), login rate limit (`429`), security headers + HSTS + `413` body guard, and cross-tenant/RBAC checks.
+  - Known gaps / untested paths:
+    - Live HTTP enrichment branches in `enrichment_service.py` (tested offline + override bundle; live NVD/KEV/EPSS need mocked HTTP unit tests).
+    - `workers/queue.py`, `workers/ingestion_worker.py`, `workers/enrichment_worker.py` (unit tests pending for queue/signal helpers).
+    - `api/findings.py` `decisions` endpoint: `defer_finding` RBAC denial is tested; `override_priority` and `sla_exception` success/RBAC paths still need direct API tests.
+    - `integrations/cloud_inventory`, `integrations/cmdb` stubs.
     - `xgboost`/`lightgbm`/`shap` artifact execution paths (awaiting external ML team artifact + optional ML runtime).
-    - `ml/reference/train.py` training execution is intentionally unexercised in backend tests (reference-only stub; `ml/reference/evaluate.py` metrics verified at 94%).
-    - Alembic `upgrade head` / `downgrade base` not yet run against live PostgreSQL 16 (Docker daemon not probed).
-    - Minor deprecation warning: Starlette `TestClient` emits `StarletteDeprecationWarning` regarding `httpx` vs `httpx2`.
+    - `ml/reference/train.py` training execution is intentionally unexercised in backend tests (reference-only stub).
+    - Live `docker compose up --build` & Alembic `upgrade head` / `downgrade base` against PostgreSQL 16 + Redis 7 (not yet run on host).
 
 ---
 

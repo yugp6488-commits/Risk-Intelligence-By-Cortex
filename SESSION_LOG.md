@@ -67,3 +67,218 @@ Refactor the backend ML pipeline into a strict **plug-in placeholder** contract 
 ### Open Follow-Ups / Rollback Notes
 - Note: if a persistent PostgreSQL database was already initialized from Session 001's `0001_initial_schema.py`, add a follow-up Alembic revision adding `risk_scores.ml_status` (`VARCHAR(40) NOT NULL DEFAULT 'disabled'`) before upgrading in place (fresh DBs get it automatically via `0001_initial_schema.py`).
 - External ML team can now train against frozen `backend/app/ml/features.py` (`v1.0`) and drop `manifest.json` + model artifact into `backend/app/ml/artifacts/`.
+
+
+
+
+Alembic Smoke test:
+(.venv) PS E:\cortex-risk-intelligence>
+(.venv) PS E:\cortex-risk-intelligence> $base = "http://127.0.0.1:8000/api/v1"
+>> 
+>> # 1. Create asset with required hostname
+>> $asset = Invoke-RestMethod -Method Post -Uri "$base/assets" -Headers $headers -ContentType "application/json" -Body (@{
+>>   hostname          = "srv-staging-01.internal"
+>>   external_asset_id = "srv-staging-01"
+>>   name              = "Staging Web App"
+>>   asset_type        = "vm"
+>>   environment       = "staging"
+>>   criticality       = "high"
+>>   internet_facing   = $true
+>> } | ConvertTo-Json)
+>> 
+>> # 2. Inject valid finding, duplicate finding, and malformed finding
+>> $ingestBody = @{
+>>   idempotency_key = "smoke-batch-$(Get-Random)"
+>>   source_name     = "synthetic_scanner"
+>>   records         = @(
+>>     @{
+>>       external_finding_id = "FIND-101"
+>>       external_asset_id   = "srv-staging-01"
+>>       hostname            = "srv-staging-01.internal"
+>>       cve_id              = "CVE-2024-3094"
+>>       title               = "Sample SSH issue"
+>>       severity            = "critical"
+>>       cvss_score          = 9.8
+>>       port                = 22
+>>       protocol            = "tcp"
+>>     },
+>>     @{
+>>       external_finding_id = "FIND-101-DUP"
+>>       external_asset_id   = "srv-staging-01"
+>>       hostname            = "srv-staging-01.internal"
+>>       cve_id              = "CVE-2024-3094"
+>>       title               = "Sample SSH issue"
+>>       severity            = "critical"
+>>       cvss_score          = 9.8
+>>       port                = 22
+>>       protocol            = "tcp"
+>>     },
+>>     @{
+>>       external_finding_id = "FIND-BAD"
+>>       title               = "Missing asset ID and CVSS for quarantine check"
+>>       cvss_score          = "not-a-number"
+>>     }
+>>   )
+>> } | ConvertTo-Json -Depth 5
+>>
+>> $job = Invoke-RestMethod -Method Post -Uri "$base/ingestions" -Headers $headers -ContentType "application/json" -Body $ingestBody
+>> $job
+>>
+>> # 3. Check quarantine + findings
+>> Invoke-RestMethod -Method Get -Uri "$base/ingestions/$($job.id)/quarantine" -Headers $headers
+>> $findings = Invoke-RestMethod -Method Get -Uri "$base/findings" -Headers $headers
+>> $findings
+>>
+>> # 4. Enrich + prioritize ingested findings
+>> foreach ($f in $findings) {
+>>   Invoke-RestMethod -Method Post -Uri "$base/findings/$($f.id)/enrich" -Headers $headers | Out-Null     
+>>   Invoke-RestMethod -Method Post -Uri "$base/findings/$($f.id)/prioritize" -Headers $headers | Out-Null 
+>> }
+>>
+>> # 5. Verify priority queue & audit log chain
+>> Invoke-RestMethod -Method Get -Uri "$base/priority-queue" -Headers $headers
+>> Invoke-RestMethod -Method Get -Uri "$base/audit-logs/verify" -Headers $headers
+
+
+id                   : 978cd1ad-740f-41b6-b8ef-21054fe3dd5e
+organization_id      : 48892d1d-138f-483d-a364-3ac39d500f7e
+scanner_source_id    : 2a44104f-a435-4904-bbc3-a5e402fb4298
+idempotency_key      : smoke-batch-615152038
+source_filename      :
+source_format        : json
+status               : completed_with_errors
+total_records        : 3
+ingested_records     : 1
+deduplicated_records : 1
+quarantined_records  : 1
+errors               : {@{row_index=2; reasons=System.Object[]}}
+summary              : @{scanner_name=generic_json; auto_created_assets=0; missing_data_counts=;
+                       provenance_preserved=True}
+started_at           : 2026-12-25T12:35:46.787181Z
+completed_at         : 2026-12-25T12:35:46.802793Z
+created_at           : 2026-12-25T12:35:46.787385Z
+
+id                : 91d74d28-3067-45a0-a5ae-b209ea7ecfdc
+organization_id   : 48892d1d-138f-483d-a364-3ac39d500f7e
+ingestion_job_id  : 978cd1ad-740f-41b6-b8ef-21054fe3dd5e
+row_index         : 2
+error_reasons     : {Missing asset identifier: provide external_asset_id/asset_id or hostname., Invalid    
+                    numeric CVSS value 'not-a-number'.}
+raw_record        : @{title=Missing asset ID and CVSS for quarantine check; cvss_score=not-a-number;       
+                    external_finding_id=FIND-BAD}
+resolution_status : open
+created_at        : 2026-12-25T12:35:46.805743Z
+
+id                    : 41bd744f-107b-44e7-ad38-33b247df69e7
+organization_id       : 48892d1d-138f-483d-a364-3ac39d500f7e
+asset_id              : 46e0ac48-403e-4368-8711-b1d4efef4dc9
+vulnerability_id      : 567185fe-e074-43f7-aa29-b0751e8b767b
+scanner_source_id     : 2a44104f-a435-4904-bbc3-a5e402fb4298
+latest_raw_payload_id : 21d09a95-c6dd-48cd-a7fd-3e86436c9576
+cve_id                : CVE-2024-3094
+title                 : Sample SSH issue
+affected_product      :
+affected_version      :
+port                  : 22
+protocol              : tcp
+scanner_name          : generic_json
+scanner_plugin_id     :
+scanner_severity      : critical
+scanner_cvss_score    : 9.8
+scanner_evidence      : @{source_format=json; source_filename=; mapped_fields=;
+                        references=System.Object[]; description=}
+patch_available       :
+remediation_effort    :
+missing_data_flags    : {missing_affected_product, missing_affected_version, missing_asset_owner,
+                        missing_patch_availability}
+status                : open
+occurrence_count      : 2
+first_seen_at         : 2026-12-25T12:35:46.787181Z
+last_seen_at          : 2026-12-25T12:35:46.787181Z
+resolved_at           :
+current_enrichment    :
+current_score         :
+
+finding_id         : 41bd744f-107b-44e7-ad38-33b247df69e7
+cve_id             : CVE-2024-3094
+title              : Sample SSH issue
+status             : open
+asset_hostname     : srv-staging-01.internal
+asset_owner        :
+internet_facing    : True
+asset_criticality  : high
+priority_band      : P3
+effective_score    : 50.85
+baseline_score     : 50.85
+model_score        :
+model_version      : baseline-weighted-v1.0
+ml_status          : disabled
+fallback_used      : True
+confidence_level   : medium
+missing_data_flags : {missing_affected_product, missing_affected_version, missing_asset_owner,
+                     missing_epss...}
+scored_at          : 2026-12-25T12:35:46.869655+00:00
+
+valid           : True
+checked_entries : 7
+
+
+
+---
+
+## Session 003 — `2026-12-25T18:22–18:27+05:30`
+
+### User / Orchestrator Prompt
+Phase 1 hardening (**Config, Secrets & Auth Hardening**): fail-fast config/secret/debug/CORS validation for non-dev environments, gate `POST /api/v1/auth/register` behind `allow_public_registration: bool = False`, add login rate limiting hook, audit tenant isolation & RBAC across all mutation routes, lock CORS + add security headers & max request body size guard (`413`), add targeted pytest coverage, and pass `ruff` + `pytest`. Leave `enrichment_live_http_enabled=False`, `ml_enabled=False`, `llm_enabled=False` and do not modify ML placeholder contracts or `0001_initial_schema`.
+
+### Edited Files & Diff Summary
+- `backend/app/config.py`, `backend/.env.example`: renamed `allowed_origins` → `cors_origins` (accepting `CORS_ORIGINS`/`ALLOWED_ORIGINS` aliases), renamed `allow_self_registration` → `allow_public_registration: bool = False` (fails closed by default), added `max_request_body_bytes` (2 MB) and `login_rate_limit_*` settings, added `@model_validator` failing fast when `environment` is not `development`/`test` with weak/placeholder/short `SECRET_KEY`, `debug=True`, empty `cors_origins`, or wildcard `"*"`.
+- `backend/app/security/rate_limit.py` (new): lightweight per-(IP, email) and per-IP login brute-force guard using Redis when enabled/reachable with thread-safe in-memory sliding-window fallback (`429` + `Retry-After`).
+- `backend/app/api/auth.py`: gated `/register` with `allow_public_registration` (`403` `"Public registration is disabled."`), attached `check_login_rate_limit` to `/login`, added `organization_id` filter on `/me` for defense-in-depth.
+- **RBAC & tenant-isolation audit fixes:**
+  - `backend/app/api/findings.py`: mapped **every** `DecisionType` on `POST /findings/{finding_id}/decisions` to its explicit `Permission` (previously only `OVERRIDE_PRIORITY` and `SLA_EXCEPTION` were checked, allowing `viewer`/`asset_owner` to mutate `finding.status` via `defer_finding`/`verify_closure`/etc.).
+  - `backend/app/api/remediation.py`: enforced `Permission.VERIFY_CLOSURE` on `PATCH /remediations/{task_id}` when transitioning to `verified`/`closed` (blocking `asset_owner` from self-verifying closure).
+  - Defense-in-depth `organization_id` predicates added to secondary `Asset`/`Finding` queries in `api/remediation.py`, `agents/orchestrator.py`, `services/enrichment_service.py`, `services/scoring_service.py`, `services/remediation_service.py`.
+- `backend/app/main.py`: locked `CORSMiddleware` (explicit methods/headers, `allow_credentials=False` if `"*"` ever used in dev), added `add_security_headers` middleware (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, conditional `Strict-Transport-Security`), added `limit_request_body_size` middleware (`413 Content Too Large`, higher `max_upload_bytes` headroom for `/ingestions/upload`), registered `CORSMiddleware` outermost so `413`/`429` responses retain headers.
+- `backend/tests/conftest.py`: set `ALLOW_PUBLIC_REGISTRATION=true` for test fixtures and added autouse rate-limiter reset fixture.
+- `backend/tests/test_phase1_hardening.py` (new): 6 targeted tests covering defaults, non-dev config rejection, `403` closed registration, `429` login rate limit, security headers + HSTS + `413` body guard, cross-tenant mutation denial (`404`), and RBAC denials (`403`) for `viewer` and `asset_owner`.
+
+### Key Outputs / Command Results
+- `ruff.exe check backend\app backend\tests` → **`All checks passed!`**
+- `python.exe -m pytest backend\tests -c backend\pyproject.toml` → **`19 passed, 1 warning in 4.92s`**
+
+---
+
+## Session 004 — `2026-12-25T18:36–18:40+05:30`
+
+### User / Orchestrator Prompt
+Execute **Phase 2 (Dependencies, Runtime & Container Hygiene)** for `E:\cortex-risk-intelligence\backend`: production-safe non-root container startup (no `--reload`, explicit workers/graceful shutdown, healthchecks, clean `.env.example` without leaking secrets), dependency pinning & deprecation warning cleanup, repo hygiene checks (align `IMPLEMENTATION.md` stale notes, verify whether `services\api\.venv` is referenced without deleting), pass `ruff` + `pytest`, and **clearly document everything done in both `IMPLEMENTATION.md` and `SESSION_LOG.md`**. Keep `enrichment_live_http_enabled=False`, `ml_enabled=False`, `llm_enabled=False`, and do not modify ML placeholder contracts, `0001_initial_schema.py`, or Phase 1 auth/RBAC rules.
+
+### Edited Files & Diff Summary
+- **Container & Runtime Hardening:**
+  - `backend/Dockerfile`: removed unpinned `pip install --upgrade pip`, added `UVICORN_WORKERS=2` and `UVICORN_GRACEFUL_TIMEOUT=30` env defaults, switched `CMD` to `sh -c "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-2} --timeout-graceful-shutdown ${UVICORN_GRACEFUL_TIMEOUT:-30} --proxy-headers"` (no `--reload`, `exec` forwards `SIGTERM` cleanly), kept non-root `USER cortex` and `/health` `HEALTHCHECK`.
+  - `backend/.dockerignore` (new): excludes `.env` / `.env.*` (keeping `.env.example`), `__pycache__`, `.venv`, `tests/`, `.pytest_cache`, `.ruff_cache`, `.coverage`, `.git`, logs, and large local ML artifact binaries (`*.joblib`, `*.pkl`, `*.json`).
+  - `backend/docker-compose.yml`: parameterized DB vars (`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`), added `stop_grace_period: 30s`, `exec uvicorn` with explicit workers/graceful timeout (no `--reload`), explicit `ENVIRONMENT`, `DEBUG`, `CORS_ORIGINS`, `ALLOW_PUBLIC_REGISTRATION` (`false` default), `ENRICHMENT_LIVE_HTTP_ENABLED` (`false`), `ML_ENABLED` (`false`), `LLM_ENABLED` (`false`), and added healthchecks for both `api` (`/api/v1/health`) and `worker`.
+  - `backend/app/workers/ingestion_worker.py` & `backend/app/workers/enrichment_worker.py`: added `SIGTERM`/`SIGINT` signal handlers so background workers stop cleanly between jobs.
+  - `backend/.env.example`: changed `ALLOW_PUBLIC_REGISTRATION` to `false` (matching `config.py` fail-closed default), added `POSTGRES_*`, `UVICORN_WORKERS`, `UVICORN_GRACEFUL_TIMEOUT`, and clear comments for non-dev `SECRET_KEY`/`CORS_ORIGINS` without leaking secrets.
+- **Dependencies & Deprecation Cleanup:**
+  - `backend/requirements.txt`: tightened compatible version bounds (`>=X.Y.Z,<N.0`) and kept **runtime-only** packages so the production container stays slim.
+  - `backend/requirements-dev.txt` (new): moved `pytest`, `pytest-cov`, and `ruff` out of runtime `requirements.txt` (references `-r requirements.txt`).
+  - `backend/pyproject.toml`: added `filterwarnings` isolating Starlette's upstream `httpx` / `starlette.testclient` `StarletteDeprecationWarning` (all application warnings remain enabled).
+- **Docs & Repo Hygiene:**
+  - `README.md`: noted `requirements-dev.txt` for local testing/linting.
+  - `IMPLEMENTATION.md`: updated Phase 2 status, file inventory (added `.dockerignore`, `requirements-dev.txt`, updated `workers/`, `requirements.txt`, `pyproject.toml`, `Dockerfile`, `docker-compose.yml`, `.env.example`), verification snapshot (`19 passed, 0 warnings`), stale `decisions` & Alembic/PG smoke status notes, and **cleanup candidates**.
+  - **Repo Hygiene Check (non-destructive — nothing deleted):**
+    - `services\api\.venv` exists (~**127.2 MB**, created `2026-12-12 11:15` prior to root `.venv`) and is **not referenced** anywhere in `backend/`, `README.md`, `IMPLEMENTATION.md`, or `SESSION_LOG.md` → flagged as cleanup candidate for user approval.
+    - Empty legacy directories (`services/`, `apps/`, `docs/`, `infra/`, `tests/`) left untouched.
+
+### Key Outputs / Command Results
+- `ruff.exe check backend\app backend\tests` → **`All checks passed!`**
+- `python.exe -m pytest backend\tests -c backend\pyproject.toml` → **`19 passed in 4.91s`** (**0 warnings, 0 failures**).
+- `python.exe -c "import yaml; ..."` on `backend/docker-compose.yml` → **`services: ['postgres', 'redis', 'api', 'worker']`** (valid YAML).
+- `docker compose version` → sandbox blocked (`open C:\Users\yugpa\.docker\config.json: Access is denied.`); live Docker/PG/Alembic smoke test remains pending host execution.
+
+### Open Follow-Ups / Rollback Notes
+- Run `docker compose -f backend/docker-compose.yml up -d --build` on host to verify live PostgreSQL 16, Redis 7, `alembic upgrade head`, API, and worker healthchecks.
+- Consider removing unreferenced `services\api\.venv` (~127.2 MB) once confirmed unused.
+- Rollback: restore `Dockerfile`, `docker-compose.yml`, `.env.example`, `requirements.txt`, `pyproject.toml`, and `workers/*.py` via `git diff` / `git checkout`, and remove `backend/.dockerignore` and `backend/requirements-dev.txt`.

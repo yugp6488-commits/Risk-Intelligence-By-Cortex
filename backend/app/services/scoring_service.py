@@ -169,7 +169,11 @@ def score_finding(
 ) -> RiskScore:
     """Compute, persist, and audit a versioned risk score for a single finding."""
     finding = get_scoped_or_404(db, Finding, finding_id, organization_id, "Finding")
-    asset = db.query(Asset).filter(Asset.id == finding.asset_id).first()
+    asset = (
+        db.query(Asset)
+        .filter(Asset.id == finding.asset_id, Asset.organization_id == organization_id)
+        .first()
+    )
     enrichment = (
         db.query(EnrichmentRecord)
         .filter(

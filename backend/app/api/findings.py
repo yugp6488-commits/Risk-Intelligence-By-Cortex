@@ -136,15 +136,23 @@ def record_analyst_decision(
         .first()
     )
 
-    if payload.decision_type == DecisionType.OVERRIDE_PRIORITY:
-        require_permission(ctx.role, Permission.OVERRIDE_PRIORITY)
-        if not payload.new_priority_band:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="new_priority_band is required for override_priority.",
-            )
-    elif payload.decision_type == DecisionType.SLA_EXCEPTION:
-        require_permission(ctx.role, Permission.APPROVE_SLA_EXCEPTION)
+    decision_permission_map = {
+        DecisionType.OVERRIDE_PRIORITY: Permission.OVERRIDE_PRIORITY,
+        DecisionType.SLA_EXCEPTION: Permission.APPROVE_SLA_EXCEPTION,
+        DecisionType.APPROVE_REMEDIATION: Permission.APPROVE_REMEDIATION,
+        DecisionType.REJECT_REMEDIATION: Permission.APPROVE_REMEDIATION,
+        DecisionType.VERIFY_CLOSURE: Permission.VERIFY_CLOSURE,
+        DecisionType.ACCEPT_PRIORITY: Permission.PRIORITIZE_FINDINGS,
+        DecisionType.DEFER_FINDING: Permission.PRIORITIZE_FINDINGS,
+        DecisionType.REOPEN_FINDING: Permission.PRIORITIZE_FINDINGS,
+    }
+    require_permission(ctx.role, decision_permission_map[payload.decision_type])
+
+    if payload.decision_type == DecisionType.OVERRIDE_PRIORITY and not payload.new_priority_band:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="new_priority_band is required for override_priority.",
+        )
 
     prev = {
         "finding_status": finding.status,

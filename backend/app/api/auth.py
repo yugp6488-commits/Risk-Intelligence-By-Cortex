@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_tenant_context, require_perm
@@ -21,6 +21,7 @@ from app.database.session import get_db
 from app.security.audit import record_audit_event
 from app.security.auth import create_token, hash_password, verify_password
 from app.security.authorization import Permission
+from app.security.rate_limit import check_login_rate_limit
 from app.security.tenant_scope import TenantContext
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -34,10 +35,10 @@ def _slugify(name: str) -> str:
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def register_organization(payload: RegisterOrgRequest, db: Session = Depends(get_db)):
     """Bootstrap a new tenant organization with an initial admin user and default policy."""
-    if not settings.allow_self_registration:
+    if not settings.allow_public_registration:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Self-registration is disabled.",
+            detail="Public registration is disabled.",
         )
     slug = _slugify(payload.organization_slug or payload.organization_name)
     if (
@@ -107,8 +108,9 @@ def register_organization(payload: RegisterOrgRequest, db: Session = Depends(get
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(payload: LoginRequest, db: Session = Depends(get_db)):
+def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
     """Authenticate user within an organization and issue scoped JWT tokens."""
+    check_login_rate_limit(request, payload.email)
     query = db.query(User).filter(User.email == payload.email.lower(), User.is_active.is_(True))
     if payload.organization_slug:
         org = db.query(Organization).filter(Organization.slug == payload.organization_slug).first()
@@ -148,7 +150,11 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
 
 @router.get("/me", response_model=UserResponse)
 def get_me(ctx: TenantContext = Depends(get_tenant_context), db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.id == ctx.user_id).first()
+    user = (
+        db.query(User)
+        .filter(User.id == ctx.user_id, User.organization_id == ctx.organization_id)
+        .first()
+    )
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
     return user

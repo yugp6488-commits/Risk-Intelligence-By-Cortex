@@ -68,7 +68,11 @@ def create_remediation_task(
     submit_for_approval: bool = True,
 ) -> RemediationTask:
     finding = get_scoped_or_404(db, Finding, finding_id, organization_id, "Finding")
-    asset = db.query(Asset).filter(Asset.id == finding.asset_id).first()
+    asset = (
+        db.query(Asset)
+        .filter(Asset.id == finding.asset_id, Asset.organization_id == organization_id)
+        .first()
+    )
     score = (
         db.query(RiskScore)
         .filter(
@@ -203,7 +207,11 @@ def update_remediation_task(
     reason: str | None = None,
 ) -> RemediationTask:
     task = get_scoped_or_404(db, RemediationTask, task_id, organization_id, "Remediation task")
-    finding = db.query(Finding).filter(Finding.id == task.finding_id).first()
+    finding = (
+        db.query(Finding)
+        .filter(Finding.id == task.finding_id, Finding.organization_id == organization_id)
+        .first()
+    )
     prev_status = task.status
 
     if status is not None and status != task.status:
@@ -277,7 +285,11 @@ def create_external_ticket_for_task(
     if task.ticket_reference:
         return task
 
-    finding = db.query(Finding).filter(Finding.id == task.finding_id).first()
+    finding = (
+        db.query(Finding)
+        .filter(Finding.id == task.finding_id, Finding.organization_id == organization_id)
+        .first()
+    )
     summary = f"[{task.priority_band}] {finding.cve_id or finding.title if finding else task.finding_id}"
     description = (
         f"Approved Cortex remediation task {task.id} for finding {task.finding_id}.\n"

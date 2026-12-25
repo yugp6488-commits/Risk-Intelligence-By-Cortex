@@ -14,6 +14,7 @@ Decision-support and remediation-planning platform for authorized vulnerability 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 cd backend
+# Install dev/test/lint deps if setting up a fresh venv: pip install -r requirements-dev.txt
 ruff check app tests
 pytest tests -c pyproject.toml --cov=app
 uvicorn app.main:app --reload

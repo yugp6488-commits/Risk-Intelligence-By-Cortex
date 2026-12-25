@@ -164,7 +164,11 @@ def enrich_finding(
     fields remain explicitly None and flagged (never fabricated).
     """
     finding = get_scoped_or_404(db, Finding, finding_id, organization_id, "Finding")
-    asset = db.query(Asset).filter(Asset.id == finding.asset_id).first()
+    asset = (
+        db.query(Asset)
+        .filter(Asset.id == finding.asset_id, Asset.organization_id == organization_id)
+        .first()
+    )
     now = utcnow()
 
     missing_flags: list[str] = []

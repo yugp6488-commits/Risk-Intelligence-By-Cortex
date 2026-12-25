@@ -16,3 +16,7 @@ ignore = ["B008", "E501", "UP047"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q --strict-markers"
+filterwarnings = [
+    # Isolate Starlette's upstream TestClient/httpx notice until httpx2 migration is adopted.
+    "ignore:Using `httpx` with `starlette\\.testclient` is deprecated.*:starlette.exceptions.StarletteDeprecationWarning",
+]

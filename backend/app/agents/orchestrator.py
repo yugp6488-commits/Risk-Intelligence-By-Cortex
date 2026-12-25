@@ -29,7 +29,11 @@ def run_finding_workflow(
     -> Agent 04 (Draft Remediation Plan) -> STOP at Human-in-the-Loop Approval Gate.
     """
     finding = get_scoped_or_404(db, Finding, finding_id, ctx.organization_id, "Finding")
-    asset = db.query(Asset).filter(Asset.id == finding.asset_id).first()
+    asset = (
+        db.query(Asset)
+        .filter(Asset.id == finding.asset_id, Asset.organization_id == ctx.organization_id)
+        .first()
+    )
 
     if not has_permission(ctx.role, Permission.RUN_WORKFLOW):
         raise PermissionError(f"Role '{ctx.role}' is not permitted to run workflows.")

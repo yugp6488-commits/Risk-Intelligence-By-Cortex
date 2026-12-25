@@ -3,10 +3,24 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_DEV_SECRET_PLACEHOLDERS: frozenset[str] = frozenset(
+    {
+        "change_me_in_production_use_32_plus_char_secret_key",
+        "change_me",
+        "changeme",
+        "secret",
+        "dev-secret",
+        "development",
+        "placeholder",
+        "default",
+        "test-secret",
+    }
+)
 
 
 class Settings(BaseSettings):
@@ -25,8 +39,9 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     environment: Literal["development", "staging", "production", "test"] = "development"
     debug: bool = False
-    allowed_origins: list[str] = Field(
-        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"],
+        validation_alias=AliasChoices("CORS_ORIGINS", "ALLOWED_ORIGINS"),
     )
 
     # Database & cache
@@ -43,7 +58,13 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     refresh_token_expire_minutes: int = 60 * 24 * 7
     bcrypt_rounds: int = 12
-    allow_self_registration: bool = True
+    allow_public_registration: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ALLOW_PUBLIC_REGISTRATION", "ALLOW_SELF_REGISTRATION"),
+    )
+    login_rate_limit_enabled: bool = True
+    login_rate_limit_max_attempts: int = 10
+    login_rate_limit_window_seconds: int = 60
 
     # Threat intelligence enrichment (external HTTP disabled by default for offline/safe dev)
     enrichment_live_http_enabled: bool = False
@@ -57,9 +78,10 @@ class Settings(BaseSettings):
     enrichment_stale_after_hours: int = 72
     enrichment_max_retries: int = 2
 
-    # Ingestion limits
+    # Ingestion & request body limits
+    max_request_body_bytes: int = 2 * 1024 * 1024  # 2 MB for standard API requests
     max_ingestion_rows: int = 50_000
-    max_upload_bytes: int = 25 * 1024 * 1024  # 25 MB
+    max_upload_bytes: int = 25 * 1024 * 1024  # 25 MB for /api/v1/ingestions/upload
     async_ingestion_threshold_rows: int = 500
 
     # ML plug-in governance (disabled by default until external ML artifact is delivered)
@@ -73,6 +95,44 @@ class Settings(BaseSettings):
     llm_provider: Literal["none", "openai", "anthropic", "gemini"] = "none"
     llm_model: str = ""
     llm_api_key: str | None = None
+
+    @model_validator(mode="after")
+    def validate_non_dev_security(self) -> Self:
+        """Fail fast on insecure settings outside development/test environments."""
+        if self.environment in ("development", "test"):
+            return self
+
+        errors: list[str] = []
+        key = (self.secret_key or "").strip()
+        key_lower = key.lower()
+        if (
+            not key
+            or len(key) < 32
+            or key_lower in _DEV_SECRET_PLACEHOLDERS
+            or "change_me" in key_lower
+            or "placeholder" in key_lower
+        ):
+            errors.append(
+                "SECRET_KEY must be set to a unique random value of at least 32 characters "
+                f"when ENVIRONMENT='{self.environment}'."
+            )
+
+        if self.debug:
+            errors.append(f"DEBUG must be False when ENVIRONMENT='{self.environment}'.")
+
+        cleaned_origins = [o.strip() for o in (self.cors_origins or []) if o and o.strip()]
+        if not cleaned_origins:
+            errors.append(
+                f"CORS_ORIGINS must not be empty when ENVIRONMENT='{self.environment}'."
+            )
+        elif "*" in cleaned_origins:
+            errors.append(
+                f"CORS_ORIGINS must not contain wildcard '*' when ENVIRONMENT='{self.environment}'."
+            )
+
+        if errors:
+            raise ValueError("Insecure configuration for non-dev environment: " + " ".join(errors))
+        return self
 
 
 @lru_cache(maxsize=1)

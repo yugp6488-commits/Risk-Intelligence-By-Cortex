@@ -4,15 +4,15 @@ services:
     container_name: cortex-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: cortex_db
-      POSTGRES_USER: cortex
+      POSTGRES_DB: ${POSTGRES_DB:-cortex_db}
+      POSTGRES_USER: ${POSTGRES_USER:-cortex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cortex_dev_password}
     ports:
       - "5432:5432"
     volumes:
       - cortex_pg_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U cortex -d cortex_db"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cortex} -d ${POSTGRES_DB:-cortex_db}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -38,23 +38,37 @@ services:
       dockerfile: Dockerfile
     container_name: cortex-api
     restart: unless-stopped
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     environment:
-      ENVIRONMENT: development
-      DATABASE_URL: postgresql+psycopg://cortex:${POSTGRES_PASSWORD:-cortex_dev_password}@postgres:5432/cortex_db
+      # Override ENVIRONMENT, SECRET_KEY, and CORS_ORIGINS in .env or deployment overrides for staging/production.
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DEBUG: ${DEBUG:-false}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cortex}:${POSTGRES_PASSWORD:-cortex_dev_password}@postgres:5432/${POSTGRES_DB:-cortex_db}
       REDIS_URL: redis://redis:6379/0
-      USE_REDIS_QUEUE: "true"
+      USE_REDIS_QUEUE: ${USE_REDIS_QUEUE:-true}
       SECRET_KEY: ${SECRET_KEY:-CHANGE_ME_IN_PRODUCTION_USE_32_PLUS_CHAR_SECRET_KEY}
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000"]}
+      ALLOW_PUBLIC_REGISTRATION: ${ALLOW_PUBLIC_REGISTRATION:-false}
       ENRICHMENT_LIVE_HTTP_ENABLED: ${ENRICHMENT_LIVE_HTTP_ENABLED:-false}
+      ML_ENABLED: ${ML_ENABLED:-false}
       LLM_ENABLED: ${LLM_ENABLED:-false}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
+      UVICORN_GRACEFUL_TIMEOUT: ${UVICORN_GRACEFUL_TIMEOUT:-30}
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
     command: >
-      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+      sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-2} --timeout-graceful-shutdown ${UVICORN_GRACEFUL_TIMEOUT:-30} --proxy-headers"
 
   worker:
     build:
@@ -62,17 +76,30 @@ services:
       dockerfile: Dockerfile
     container_name: cortex-worker
     restart: unless-stopped
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     environment:
-      ENVIRONMENT: development
-      DATABASE_URL: postgresql+psycopg://cortex:${POSTGRES_PASSWORD:-cortex_dev_password}@postgres:5432/cortex_db
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DEBUG: ${DEBUG:-false}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cortex}:${POSTGRES_PASSWORD:-cortex_dev_password}@postgres:5432/${POSTGRES_DB:-cortex_db}
       REDIS_URL: redis://redis:6379/0
-      USE_REDIS_QUEUE: "true"
+      USE_REDIS_QUEUE: ${USE_REDIS_QUEUE:-true}
       SECRET_KEY: ${SECRET_KEY:-CHANGE_ME_IN_PRODUCTION_USE_32_PLUS_CHAR_SECRET_KEY}
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000"]}
+      ALLOW_PUBLIC_REGISTRATION: ${ALLOW_PUBLIC_REGISTRATION:-false}
+      ENRICHMENT_LIVE_HTTP_ENABLED: ${ENRICHMENT_LIVE_HTTP_ENABLED:-false}
+      ML_ENABLED: ${ML_ENABLED:-false}
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from app.workers.queue import dequeue_job; import os; assert os.path.exists('/proc/1/cmdline')"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     command: ["python", "-m", "app.workers.ingestion_worker"]
 
 volumes:
