@@ -8,7 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install runtime dependencies only (dev/test tools live in requirements-dev.txt)
+
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
