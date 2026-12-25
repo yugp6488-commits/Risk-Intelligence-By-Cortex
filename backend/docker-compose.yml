@@ -1,0 +1,80 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cortex-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cortex_db
+      POSTGRES_USER: cortex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cortex_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - cortex_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cortex -d cortex_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: cortex-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - cortex_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cortex-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+psycopg://cortex:${POSTGRES_PASSWORD:-cortex_dev_password}@postgres:5432/cortex_db
+      REDIS_URL: redis://redis:6379/0
+      USE_REDIS_QUEUE: "true"
+      SECRET_KEY: ${SECRET_KEY:-CHANGE_ME_IN_PRODUCTION_USE_32_PLUS_CHAR_SECRET_KEY}
+      ENRICHMENT_LIVE_HTTP_ENABLED: ${ENRICHMENT_LIVE_HTTP_ENABLED:-false}
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+    ports:
+      - "8000:8000"
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cortex-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+psycopg://cortex:${POSTGRES_PASSWORD:-cortex_dev_password}@postgres:5432/cortex_db
+      REDIS_URL: redis://redis:6379/0
+      USE_REDIS_QUEUE: "true"
+      SECRET_KEY: ${SECRET_KEY:-CHANGE_ME_IN_PRODUCTION_USE_32_PLUS_CHAR_SECRET_KEY}
+    command: ["python", "-m", "app.workers.ingestion_worker"]
+
+volumes:
+  cortex_pg_data:
+  cortex_redis_data:

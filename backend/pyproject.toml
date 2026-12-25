@@ -1,0 +1,18 @@
+[project]
+name = "cortex-ai-vulnerability-prioritizer-backend"
+version = "0.1.0"
+description = "Decision-support backend for Cortex AI Vulnerability Prioritizer"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008", "E501", "UP047"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --strict-markers"
