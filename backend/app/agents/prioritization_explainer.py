@@ -27,9 +27,14 @@ def run_prioritization_explainer(score: RiskScore) -> AgentStepResult:
     )
     missing_flags = list(score.missing_data_flags or [])
     warnings = [f"Missing/unverified context: {flag}" for flag in missing_flags]
-    if score.fallback_used:
+    if getattr(score, "ml_status", "disabled") == "placeholder_no_artifact":
         warnings.append(
-            "ML artifact unavailable or disabled; using transparent weighted baseline score."
+            "ML enabled but no trained model artifact is loaded (placeholder_no_artifact); "
+            "using transparent weighted baseline score."
+        )
+    elif score.fallback_used:
+        warnings.append(
+            "ML scoring disabled or unavailable; using transparent weighted baseline score."
         )
 
     score_line = (

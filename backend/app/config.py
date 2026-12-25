@@ -62,10 +62,10 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 25 * 1024 * 1024  # 25 MB
     async_ingestion_threshold_rows: int = 500
 
-    # ML governance
+    # ML plug-in governance (disabled by default until external ML artifact is delivered)
+    ml_enabled: bool = False
     ml_artifacts_dir: str = "app/ml/artifacts"
     ml_active_model_version: str | None = None
-    ml_enable_if_available: bool = True
     baseline_model_version: str = "baseline-weighted-v1.0"
 
     # LLM settings (strictly reserved for Agents 4 and 5)

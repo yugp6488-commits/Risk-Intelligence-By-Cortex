@@ -502,6 +502,7 @@ class RiskScore(Base):
     effective_score: Mapped[float] = mapped_column(Float, nullable=False)
     priority_band: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
     model_version: Mapped[str] = mapped_column(String(80), nullable=False)
+    ml_status: Mapped[str] = mapped_column(String(40), nullable=False, default="disabled")
     fallback_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     confidence_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
     confidence_level: Mapped[str] = mapped_column(String(20), nullable=False, default="medium")

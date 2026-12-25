@@ -1,11 +1,106 @@
-# ML Model Artifacts Directory
+# ML Model Artifacts — Drop-In Plug-In Contract
 
-Store versioned model artifacts and their corresponding `*.manifest.json` files here.
-Do **not** commit large binary artifacts or datasets containing tenant PII to Git.
+The Cortex backend treats ML scoring as a **plug-in**. Real XGBoost/LightGBM + SHAP models are trained externally by the ML team and dropped into this directory (`backend/app/ml/artifacts/`).
 
-Each artifact manifest records:
-- `version`, `algorithm`, `dataset_ref`, `label_key`
-- `feature_schema_version`, `feature_names`
-- `split_sizes` (chronological train / validation / test)
-- `metrics` (`pr_auc`, `brier_score`, `precision_at_k`, `recall_at_k`, CVSS-only baseline, subgroup metrics)
-- `known_limitations`, `trained_at`
+Until a valid artifact + manifest is present and `ML_ENABLED=true`, the backend **never fakes an ML prediction**: it uses the transparent weighted baseline score and records `ml_status="placeholder_no_artifact"` along with the `ml_placeholder_no_artifact` warning flag.
+
+---
+
+## 1. Expected Files
+
+Place both files inside `backend/app/ml/artifacts/` (or the directory configured by `ML_ARTIFACTS_DIR`):
+
+- **Manifest:** `manifest.json` (or `<version>.manifest.json` when keeping multiple versions)
+- **Model artifact:** file referenced by `manifest.json["artifact_file"]` (e.g., `model.joblib` for XGBoost/LightGBM/scikit-learn, or `model.json` for `linear_json`)
+
+> Do **not** commit large binary artifacts or files containing tenant PII to Git.
+
+---
+
+## 2. Required `manifest.json` Schema
+
+```json
+{
+  "version": "xgb-risk-v1.0.0",
+  "algorithm": "xgboost",
+  "feature_schema_version": "v1.0",
+  "feature_names": [
+    "cvss_score",
+    "in_cisa_kev",
+    "epss_score",
+    "epss_percentile",
+    "internet_facing",
+    "asset_criticality_score",
+    "environment_score",
+    "data_sensitivity_score",
+    "finding_age_days",
+    "patch_available",
+    "compensating_controls_count",
+    "occurrence_count",
+    "missing_signal_count"
+  ],
+  "artifact_file": "model.joblib",
+  "dataset_ref": "internal://audited-remediation-history-2026Q4",
+  "label_key": "remediated_within_sla",
+  "split_sizes": { "train": 7000, "validation": 1500, "test": 1500 },
+  "metrics": {
+    "pr_auc": 0.0,
+    "brier_score": 0.0,
+    "precision_at_k": { "10": 0.0, "25": 0.0, "50": 0.0 },
+    "recall_at_k": { "10": 0.0, "25": 0.0, "50": 0.0 },
+    "cvss_only_baseline": {},
+    "subgroup_metrics": {}
+  },
+  "known_limitations": [
+    "Predicts remediation priority estimate, not confirmed exploitation."
+  ],
+  "trained_at": "2026-12-25T00:00:00+00:00"
+}
+```
+
+### Supported `algorithm` Values
+| Value | Artifact Format | Runtime Requirement |
+|---|---|---|
+| `xgboost` | `joblib` classifier exposing `predict_proba(X) -> [[p0, p1]]` | `xgboost`, `joblib`, optional `shap` |
+| `lightgbm` | `joblib` classifier exposing `predict_proba(X) -> [[p0, p1]]` | `lightgbm`, `joblib`, optional `shap` |
+| `sklearn` | `joblib` classifier exposing `predict_proba(X) -> [[p0, p1]]` | `scikit-learn`, `joblib` |
+| `linear_json` | JSON object with `bias`, `weights` (len 13), optional `means`/`stds` | Pure stdlib (no extra deps; also used for contract tests) |
+
+### Validation Rules Checked by `load_model_artifact()`
+1. All required fields present: `version`, `algorithm`, `feature_schema_version`, `artifact_file`.
+2. `feature_schema_version` must equal `"v1.0"`.
+3. If `feature_names` is provided, its exact order must match `app/ml/features.py:FEATURE_NAMES`.
+4. Referenced `artifact_file` must exist in the same directory.
+5. Any mismatch or load error safely returns `PlaceholderPredictor` (`ml_status="placeholder_no_artifact"`).
+
+---
+
+## 3. Output & Explanation Contract
+
+- **Model output range:** Probability `p` in **`0.0 – 1.0`**. The backend maps this to `model_score = round(p * 100.0, 2)` (`0.0 – 100.0`) and applies the organization's active `Policy` priority thresholds.
+- **Optional SHAP / feature contributions schema** (returned in `RiskScore.feature_contributions` and consumed by Agent 03 `prioritization_explainer.py`):
+  ```json
+  [
+    {
+      "feature": "in_cisa_kev",
+      "value": 1.0,
+      "contribution": 0.4123,
+      "method": "shap_tree_explainer"
+    }
+  ]
+  ```
+  - Required keys per item: `feature` (`str`), `value` (`float`), `contribution` (`float`), `method` (`str`).
+
+---
+
+## 4. Enabling the External Model
+
+Set environment variables and restart the API:
+
+```env
+ML_ENABLED=true
+ML_ARTIFACTS_DIR=app/ml/artifacts
+ML_ACTIVE_MODEL_VERSION=xgb-risk-v1.0.0   # optional; defaults to manifest.json
+```
+
+No API route changes are required.

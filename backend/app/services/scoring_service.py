@@ -22,7 +22,7 @@ from app.database.models import (
     utcnow,
 )
 from app.ml.features import build_feature_vector
-from app.ml.predict import predict_risk_score
+from app.ml.predict import load_model_artifact
 from app.security.audit import record_audit_event
 from app.security.tenant_scope import get_scoped_or_404
 
@@ -198,16 +198,33 @@ def score_finding(
 
     model_score: float | None = None
     model_version = settings.baseline_model_version
+    ml_status = "disabled"
     fallback_used = True
     feature_contributions: list[dict[str, Any]] = []
+    scoring_flags = list(missing_flags)
+    ml_reason: str | None = None
 
-    if prefer_ml and settings.ml_enable_if_available:
-        ml_result = predict_risk_score(features=features)
-        if ml_result["available"]:
-            model_score = ml_result["model_score"]
-            model_version = ml_result["model_version"]
+    if prefer_ml and settings.ml_enabled:
+        predictor = load_model_artifact(
+            artifacts_dir=settings.ml_artifacts_dir,
+            model_version=settings.ml_active_model_version,
+        )
+        ml_result = predictor.predict(features)
+        if ml_result.available and ml_result.model_score is not None:
+            model_score = ml_result.model_score
+            model_version = ml_result.model_version
+            ml_status = ml_result.ml_status
             fallback_used = False
-            feature_contributions = ml_result.get("feature_contributions", [])
+            feature_contributions = ml_result.contributions
+        else:
+            ml_status = ml_result.ml_status or "placeholder_no_artifact"
+            ml_reason = ml_result.reason
+            if "ml_placeholder_no_artifact" not in scoring_flags:
+                scoring_flags.append("ml_placeholder_no_artifact")
+            scoring_flags.sort()
+    elif prefer_ml and not settings.ml_enabled:
+        ml_status = "disabled"
+        ml_reason = "ML scoring disabled (ML_ENABLED=false); using transparent baseline."
 
     if not feature_contributions:
         # Exact additive breakdown of the transparent baseline score.
@@ -240,10 +257,11 @@ def score_finding(
         effective_score=effective_score,
         priority_band=priority_band,
         model_version=model_version,
+        ml_status=ml_status,
         fallback_used=fallback_used,
         confidence_score=baseline["confidence_score"],
         confidence_level=baseline["confidence_level"],
-        missing_data_flags=missing_flags,
+        missing_data_flags=scoring_flags,
         feature_contributions=feature_contributions,
         explanation={
             "summary": (
@@ -251,6 +269,8 @@ def score_finding(
                 f"confidence {baseline['confidence_level']})."
             ),
             "weights_used": baseline["weights_used"],
+            "ml_status": ml_status,
+            "ml_note": ml_reason,
             "evidence_note": (
                 "Scores reflect relative remediation priority estimates, not confirmed exploitation."
             ),
@@ -279,6 +299,7 @@ def score_finding(
             "effective_score": effective_score,
             "priority_band": priority_band,
             "model_version": model_version,
+            "ml_status": ml_status,
             "fallback_used": fallback_used,
         },
     )

@@ -68,6 +68,7 @@ def health_check():
         "version": settings.app_version,
         "environment": settings.environment,
         "enrichment_live_http_enabled": settings.enrichment_live_http_enabled,
+        "ml_enabled": settings.ml_enabled,
         "llm_enabled": settings.llm_enabled,
         "timestamp": datetime.now(UTC).isoformat(),
     }

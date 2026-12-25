@@ -75,6 +75,7 @@ def get_priority_queue(
             "baseline_score": score.baseline_score,
             "model_score": score.model_score,
             "model_version": score.model_version,
+            "ml_status": score.ml_status,
             "fallback_used": score.fallback_used,
             "confidence_level": score.confidence_level,
             "missing_data_flags": score.missing_data_flags,

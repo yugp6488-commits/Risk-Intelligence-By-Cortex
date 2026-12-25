@@ -1,4 +1,8 @@
-"""Deterministic feature engineering for vulnerability prioritization."""
+"""FROZEN v1.0 input feature contract for vulnerability prioritization.
+
+Share this module verbatim with the external ML team so training and backend
+inference agree on exact feature names, order, types, and missing-value defaults.
+"""
 
 from __future__ import annotations
 
@@ -144,24 +148,35 @@ def build_feature_vector(
     }
 
 
+FEATURE_DEFAULTS: dict[str, float] = {
+    "cvss_score": 5.0,
+    "in_cisa_kev": 0.0,
+    "epss_score": 0.0,
+    "epss_percentile": 0.0,
+    "internet_facing": 0.0,
+    "asset_criticality_score": 0.5,
+    "environment_score": 0.7,
+    "data_sensitivity_score": 0.5,
+    "finding_age_days": 0.0,
+    "patch_available": 0.5,
+    "compensating_controls_count": 0.0,
+    "occurrence_count": 1.0,
+    "missing_signal_count": 0.0,
+}
+
+
+def get_feature_contract() -> dict[str, Any]:
+    """Return the frozen v1.0 feature contract metadata for external ML parity checks."""
+    return {
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "feature_names": list(FEATURE_NAMES),
+        "defaults_for_missing": dict(FEATURE_DEFAULTS),
+    }
+
+
 def to_numeric_row(features: dict[str, float | None]) -> list[float]:
     """Convert feature dict to ordered float list using conservative defaults for missing values."""
-    defaults: dict[str, float] = {
-        "cvss_score": 5.0,
-        "in_cisa_kev": 0.0,
-        "epss_score": 0.0,
-        "epss_percentile": 0.0,
-        "internet_facing": 0.0,
-        "asset_criticality_score": 0.5,
-        "environment_score": 0.7,
-        "data_sensitivity_score": 0.5,
-        "finding_age_days": 0.0,
-        "patch_available": 0.5,
-        "compensating_controls_count": 0.0,
-        "occurrence_count": 1.0,
-        "missing_signal_count": 0.0,
-    }
     return [
-        float(features[name]) if features.get(name) is not None else defaults[name]
+        float(features[name]) if features.get(name) is not None else FEATURE_DEFAULTS[name]
         for name in FEATURE_NAMES
     ]

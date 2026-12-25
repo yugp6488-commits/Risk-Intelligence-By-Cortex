@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from app.config import settings
-from app.ml.evaluate import evaluate_predictions
 from app.ml.features import FEATURE_NAMES, FEATURE_SCHEMA_VERSION, to_numeric_row
+from app.ml.reference.evaluate import evaluate_predictions
 
 
 def time_based_split(

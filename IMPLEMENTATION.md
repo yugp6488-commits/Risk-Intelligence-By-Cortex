@@ -7,7 +7,7 @@
 
 ## 1. Current Status & Last Update
 
-- **Last Updated:** `2026-12-25T17:15+05:30`
+- **Last Updated:** `2026-12-25T17:27+05:30`
 - **Active Branch / Repo Root:** `e:\cortex-risk-intelligence` (new modular monolith created under `backend/`)
 - **Roadmap Status (8-Phase Architecture Blueprint):**
   - Phase 1 (Discovery & Contracts): **Completed** — blueprint contradictions resolved, typed Pydantic/ORM/agent contracts defined.
@@ -15,7 +15,7 @@
   - Phase 3 (Ingestion & Normalization): **Completed** — CSV/JSON adapters, idempotency keys, SHA-256 deduplication, separate `raw_finding_payloads` provenance, `quarantined_records`, auto-created asset missing-context flags.
   - Phase 4 (Enrichment): **Completed (offline-safe default)** — NVD/CISA KEV/EPSS live HTTP adapters behind `ENRICHMENT_LIVE_HTTP_ENABLED=false`, offline `override_intel` bundle support, freshness timestamps, explicit missing-data flags & source errors.
   - Phase 5 (Baseline Scoring): **Completed** — Transparent weighted baseline scorer (`services/scoring_service.py`), versioned policy weights/thresholds, confidence indicators, priority queue endpoint.
-  - Phase 6 (ML Pipeline): **Completed (runtime fallback verified)** — Feature engineering (`ml/features.py`), chronological split trainer (`ml/train.py`) requiring `label_source_verified=True`, pure-Python evaluation metrics (`ml/evaluate.py`), versioned inference (`ml/predict.py`), SHAP + exact additive explanation (`ml/explain.py`).
+  - Phase 6 (ML Pipeline): **Placeholder Ready — Awaiting External ML Team Model** — Frozen `v1.0` feature contract (`ml/features.py`), plug-in `BaseRiskPredictor` / `PlaceholderPredictor` / `ArtifactRiskPredictor` + `load_model_artifact()` (`ml/predict.py`), `BaseExplainer` / `PlaceholderExplainer` / `ShapTreeExplainerAdapter` (`ml/explain.py`), `ML_ENABLED=false` default, graceful fallback (`ml_status="placeholder_no_artifact"`), and reference-only stubs moved under `ml/reference/`.
   - Phase 7 (Bounded Agent Layer & Workflows): **Completed** — Central `orchestrator.py` + Agents 01–05 with strict LLM boundaries and HITL approval gates before ticket creation, priority overrides, SLA exceptions, and remediation transitions.
   - Phase 8 (Validation & Deploy): **In Progress** — Unit/integration tests & Ruff pass locally on SQLite; live PostgreSQL/Redis Docker integration, XGBoost/LightGBM/SHAP runtime training, load testing, and staging deployment remain.
 
@@ -58,12 +58,11 @@
 | `backend/app/services/enrichment_service.py` | NVD/KEV/EPSS live HTTP or offline bundle enrichment with freshness & error tracking |
 | `backend/app/services/scoring_service.py` | Single source of truth for transparent weighted baseline + optional ML score |
 | `backend/app/services/remediation_service.py` | Remediation lifecycle, SLA status, HITL approval gates, evidence-checked closure |
-| `backend/app/ml/features.py` | Versioned `v1.0` numeric feature vector builder + explicit missing-data flags |
-| `backend/app/ml/evaluate.py` | Pure-Python `precision@K`, `recall@K`, `pr_auc`, `brier_score`, CVSS baseline & subgroup metrics |
-| `backend/app/ml/train.py` | Chronological split trainer (`xgboost`/`lightgbm`/pure-Python logistic fallback) with label guard |
-| `backend/app/ml/predict.py` | Versioned model artifact loader & inference adapter |
-| `backend/app/ml/explain.py` | SHAP `TreeExplainer` adapter + exact linear/additive fallback contributions |
-| `backend/app/ml/artifacts/.gitkeep` & `README.md` | Model artifact directory & manifest schema documentation |
+| `backend/app/ml/features.py` | **Frozen `v1.0`** input feature contract (`FEATURE_NAMES`, `FEATURE_DEFAULTS`, `get_feature_contract()`, `build_feature_vector()`) shared with external ML team |
+| `backend/app/ml/predict.py` | Plug-in predictor interface (`BaseRiskPredictor`, `PlaceholderPredictor`, `ArtifactRiskPredictor`, `load_model_artifact()`) |
+| `backend/app/ml/explain.py` | Explanation plug-in interface (`BaseExplainer`, `PlaceholderExplainer`, `ShapTreeExplainerAdapter`) |
+| `backend/app/ml/reference/{train,evaluate}.py` & `README.md` | Reference-only training/evaluation stubs (training owned externally by ML team) |
+| `backend/app/ml/artifacts/.gitkeep` & `README.md` | Drop-in artifact directory & exact `manifest.json` / feature / output / SHAP contract |
 | `backend/app/agents/contracts.py` | Guardrail constants, `LLMProvider` protocol, Pydantic handoff schemas |
 | `backend/app/agents/ingestion_assistant.py` | Agent 01 (deterministic, no LLM) import/data-quality brief |
 | `backend/app/agents/enrichment_assistant.py` | Agent 02 (deterministic, no LLM) threat-intel provenance/freshness brief |
@@ -94,6 +93,10 @@
 - **Vulnerabilities & Context:** `vulnerabilities` (canonical CVE/CWE/CPE), `findings` (unique `(org, dedup_fingerprint)`, `occurrence_count`, reopen support), `enrichment_records` (versioned via `is_current`, timestamps, `freshness_status`, `source_errors`)
 - **Scoring & Policy:** `model_versions`, `risk_scores` (baseline + optional ML + effective score, confidence, missing flags, contributions, `is_current`), `policies` (versioned thresholds, SLA days, scoring weights)
 - **Remediation & Governance:** `remediation_tasks` (`approval_status`, `ticket_reference`, `verification_evidence`), `analyst_decisions`, `audit_logs` (`prev_hash` / `entry_hash` SHA-256 chain per org), `workflow_runs`, `reports`
+
+- `risk_scores` includes explicit `ml_status` (`disabled` | `placeholder_no_artifact` | `loaded`), `fallback_used`, `model_version`, `baseline_score`, `model_score`, `effective_score`.
+- `ML_ENABLED` defaults to `false` in `app/config.py`. When `ML_ENABLED=true` and no valid artifact matching `v1.0` is found, `scoring_service.py` never fakes an ML prediction: it uses the transparent baseline score, sets `ml_status="placeholder_no_artifact"`, and adds `"ml_placeholder_no_artifact"` to `missing_data_flags`.
+- External ML team drop-in contract is documented in `backend/app/ml/artifacts/README.md`.
 
 ### Contradiction Resolutions (Blueprint Alignment)
 1. **Single Scoring Source:** Risk scoring lives strictly in `services/scoring_service.py` + `ml/predict.py`. `agents/prioritization_explainer.py` is strictly an explainer/rationale layer (no second trainer or independent scorer).
@@ -127,14 +130,15 @@
 ## 4. Test & Verification Snapshot
 
 - **Ruff (`ruff check app tests`):** `All checks passed!` (0 warnings/errors).
-- **Pytest (`pytest backend/tests --cov=backend/app`):** **13 passed, 0 failed** in 3.56s (**82% total coverage**).
-  - 100% coverage on `config.py`, `models.py`, `schemas.py`, `authorization.py`, `api/prioritization.py`, `agents/contracts.py`, `agents/enrichment_assistant.py`, `agents/ingestion_assistant.py`.
+- **Pytest (`pytest backend/tests --cov=backend/app`):** **13 passed, 0 failed** in 3.90s (**80% total coverage**; `scoring_service.py` 97%, `prioritization_explainer.py` 100%, `ml/predict.py` 76%).
+  - Verified: `ML_ENABLED=false` → `ml_status="disabled"`; `ML_ENABLED=true` without artifact → baseline score + `ml_status="placeholder_no_artifact"` + warning flag; dropping mock `manifest.json` + `model.json` into `artifacts/` loads via `/api/v1/findings/{id}/prioritize` with zero route changes; incompatible `feature_schema_version` safely falls back to `PlaceholderPredictor`.
   - Lower coverage / untested areas (known gaps):
     - Live HTTP enrichment branches in `enrichment_service.py` (52% — tested offline + override bundle; live NVD/KEV/EPSS need mocked HTTP unit tests).
     - `workers/queue.py`, `workers/ingestion_worker.py`, `workers/enrichment_worker.py` (0% — unit tests pending).
     - `api/findings.py` `decisions` endpoint (override_priority / sla_exception routes not yet directly hit by API test).
     - `integrations/cloud_inventory`, `integrations/cmdb` stubs (0%).
-    - `xgboost`/`lightgbm`/`shap` branches in `ml/train.py`, `ml/predict.py`, `ml/explain.py` (only pure-Python fallback exercised because optional ML packages aren't installed in `.venv`).
+    - `xgboost`/`lightgbm`/`shap` artifact execution paths (awaiting external ML team artifact + optional ML runtime).
+    - `ml/reference/train.py` training execution is intentionally unexercised in backend tests (reference-only stub; `ml/reference/evaluate.py` metrics verified at 94%).
     - Alembic `upgrade head` / `downgrade base` not yet run against live PostgreSQL 16 (Docker daemon not probed).
     - Minor deprecation warning: Starlette `TestClient` emits `StarletteDeprecationWarning` regarding `httpx` vs `httpx2`.
 
@@ -146,8 +150,8 @@
    - *Acceptance criteria:* `docker compose -f backend/docker-compose.yml up -d --build` starts healthy PG 16, Redis 7, API (with `alembic upgrade head`), and worker; `/health` returns 200 and full CRUD/ingestion/audit-verify works against PostgreSQL.
 2. **Increase Test Coverage on Unexercised Paths (>90%)**
    - *Acceptance criteria:* Add tests for `POST /findings/{id}/decisions` (override + SLA exception + RBAC), mocked NVD/KEV/EPSS HTTP success/failure/timeout, `POST /ingestions/upload` multipart, `workers/` in-memory enqueue/dequeue, and `asset_service.update_asset`.
-3. **Install Optional ML Stack & Validate Real XGBoost/LightGBM/SHAP**
-   - *Acceptance criteria:* Install `backend/requirements-ml.txt` in a dedicated env/container; train on an audited historical dataset (or documented benchmark), verify `TreeExplainer` SHAP contributions and ML vs CVSS/weighted-baseline metrics in `ModelVersion`.
+3. **Integrate External ML Team Artifact (When Delivered)**
+   - *Acceptance criteria:* Place delivered `manifest.json` + model artifact (`model.joblib`) matching `backend/app/ml/artifacts/README.md` and frozen `v1.0` feature contract in `backend/app/ml/artifacts/`; install `backend/requirements-ml.txt`; set `ML_ENABLED=true`; verify `ml_status="loaded"`, SHAP `TreeExplainer` contributions, and scoring comparisons against baseline without changing any API routes.
 4. **Implement Concrete LLM Provider Adapters (Agents 04 & 05 Only)**
    - *Acceptance criteria:* Add OpenAI/Anthropic/Gemini `LLMProvider` adapter gated by `LLM_ENABLED=true` with strict Pydantic output validation, citation verification, and fallback tests.
 5. **Production Hardening & Real Connectors**

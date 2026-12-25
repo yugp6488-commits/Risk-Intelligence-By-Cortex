@@ -250,6 +250,7 @@ class RiskScoreResponse(ORMModel):
     effective_score: float
     priority_band: str
     model_version: str
+    ml_status: str = "disabled"
     fallback_used: bool
     confidence_score: float
     confidence_level: str
