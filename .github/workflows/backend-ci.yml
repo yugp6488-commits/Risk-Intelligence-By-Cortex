@@ -56,7 +56,8 @@ jobs:
         run: pip install --no-cache-dir -r backend/requirements-dev.txt
 
       - name: Run Ruff lint check
-        run: ruff check backend/app backend/tests
+        working-directory: backend
+        run: ruff check app tests
 
       - name: Verify Alembic migrations against PostgreSQL 16
         working-directory: backend
@@ -66,4 +67,7 @@ jobs:
           alembic upgrade head
 
       - name: Run pytest suite
-        run: python -m pytest backend/tests -c backend/pyproject.toml --cov=backend/app --cov-report=term-missing
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python -m pytest tests --cov=app --cov-report=term-missing
