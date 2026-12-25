@@ -1,32 +1,50 @@
 # Cortex AI Vulnerability Prioritizer
 
-Decision-support and remediation-planning platform for authorized vulnerability management. Built as a clean, auditable **Python + FastAPI** modular monolith following the Cortex architecture and multi-agent workflow blueprints.
+> **Risk-based vulnerability triage, transparent baseline scoring, bounded AI workflows, and tamper-evident audit logging — built for multi-tenant security teams.**
 
-> **Safety Scope:** Decision-support only. No autonomous exploitation, credential use, destructive testing, or unapproved production patching. Human-in-the-loop approval gates are enforced before external ticket creation, priority overrides, SLA exceptions, and remediation state transitions.
+![Backend CI](https://img.shields.io/badge/CI-passing-brightgreen)
+![Python](https://img.shields.io/badge/Python-3.12-blue)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791)
+![Redis](https://img.shields.io/badge/Redis-7-DC382D)
+![Docker](https://img.shields.io/badge/Docker%20Compose-ready-2496ED)
 
-## Tracking & Cross-AI Handoff Docs
-- [IMPLEMENTATION.md](IMPLEMENTATION.md) — Current status, full file inventory, DB/API/agent contracts, test snapshot, and prioritized next steps.
-- [SESSION_LOG.md](SESSION_LOG.md) — Chronological prompt, diff, and verification audit trail.
+---
 
-## Backend Quickstart (`backend/`)
+## Live Repository Status
 
-### 1. Local Development (with existing `.venv`)
+<!-- AUTO-STATUS:START -->
+<!-- AUTO-STATUS:END -->
+
+---
+
+## Overview
+
+**Cortex AI Vulnerability Prioritizer** is a modular backend platform designed to help organizations fix the right security holes first. Instead of ranking vulnerabilities solely by raw CVSS scores, it normalizes scanner exports, enriches findings with threat intelligence, applies a transparent weighted baseline score (with a frozen plug-in contract for external ML models), and enforces human-in-the-loop (HITL) approval gates before remediation tickets are created.
+
+All external integrations (`ENRICHMENT_LIVE_HTTP_ENABLED`), ML inference (`ML_ENABLED`), and LLM calls (`LLM_ENABLED`) default to `false` for deterministic, air-gapped, and safe local execution.
+
+---
+
+## Architecture & Key Features
+
+- **Multi-Tenant Security Foundation:** Fail-closed registration (`ALLOW_PUBLIC_REGISTRATION=false`), bcrypt + HS256 Bearer JWT authentication, RBAC (`admin`, `security_manager`, `analyst`, `asset_owner`, `viewer`), tenant isolation (`404` on cross-tenant lookups), Redis/in-memory login rate limiting (`429`), security headers + HSTS, and `413` request body-size guards.
+- **Ingestion & Normalization:** Idempotent CSV/JSON scanner ingestion, SHA-256 deduplication, immutable `raw_finding_payloads` provenance, and isolated `quarantined_records` for malformed rows.
+- **Threat-Intel Enrichment:** NVD, CISA KEV, and EPSS live HTTP adapters gated behind `ENRICHMENT_LIVE_HTTP_ENABLED=false`, with offline `override_intel` bundle support, freshness timestamps, and explicit missing-data flags.
+- **Transparent Baseline Scoring & ML Plug-In:** Single source of truth in `services/scoring_service.py` paired with a frozen `v1.0` feature contract (`backend/app/ml/features.py`) and release-gated `ArtifactRiskPredictor` (SHA-256 checksum, path-traversal, and `[0.0, 1.0]` finite checks).
+- **Bounded Agent Layer & HITL Gates:** Central `orchestrator.py` where Agents 01–03 are strictly deterministic (`llm_used=False`). Agents 04–05 enforce `invoke_llm_bounded()` (`extra="forbid"`, timeouts, token/char budgets, grounded-citation checks) with deterministic template fallback.
+- **Tamper-Evident Audit Trail:** Append-only SHA-256 hash-chained `audit_logs` per organization with live verification via `GET /api/v1/audit-logs/verify`.
+- **Durable Async Workers:** Redis/in-memory queue with bounded retries, exponential backoff, secret-redacting dead-letter queue (DLQ), and graceful `SIGTERM`/`SIGINT` shutdown.
+
+---
+
+## Quick Start (Docker Compose)
+
+Host Python or Uvicorn is **not** required to run the backend.
+
+### 1. Start the Stack
+
+**Windows (PowerShell):**
 ```powershell
-.\.venv\Scripts\Activate.ps1
-cd backend
-# Install dev/test/lint deps if setting up a fresh venv: pip install -r requirements-dev.txt
-ruff check app tests
-pytest tests -c pyproject.toml --cov=app
-uvicorn app.main:app --reload
-```
-
-### 2. Docker Compose (PostgreSQL 16 + Redis 7 + API + Worker)
-```powershell
-cd backend
-Copy-Item .env.example .env
-docker compose up --build
-```
-The API exposes interactive OpenAPI docs at `http://localhost:8000/docs` and health checks at `http://localhost:8000/health` and `http://localhost:8000/api/v1/health`.
-
-### 3. Optional ML & LangGraph Stack
-Install `backend/requirements-ml.txt` when training/evaluating real `xgboost` / `lightgbm` models with `shap.TreeExplainer`. Without those optional packages, the backend transparently falls back to its reproducible weighted baseline scorer and pure-Python logistic evaluation pipeline.
+docker compose -f backend\docker-compose.yml up -d --build
+docker compose -f backend\docker-compose.yml ps
