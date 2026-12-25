@@ -19,6 +19,7 @@ from app.database.schemas import (
     ScannerSourceResponse,
 )
 from app.database.session import get_db
+from app.integrations.scanner_adapters.json_adapter import JSONScannerAdapter
 from app.security.audit import record_audit_event
 from app.security.authorization import Permission
 from app.security.tenant_scope import TenantContext, get_scoped_or_404
@@ -130,7 +131,7 @@ async def upload_scanner_export(
     content = await file.read()
     if len(content) > settings.max_upload_bytes:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="Uploaded file exceeds max_upload_bytes limit.",
         )
     filename = file.filename or "upload.json"
@@ -138,6 +139,9 @@ async def upload_scanner_export(
     text = content.decode("utf-8-sig", errors="replace")
     key = idempotency_key or str(uuid.uuid4())
     try:
+        parsed_json_records = None
+        if source_format == "json":
+            parsed_json_records = JSONScannerAdapter().parse(text)
         job, _ = process_ingestion(
             db,
             organization_id=ctx.organization_id,
@@ -148,7 +152,7 @@ async def upload_scanner_export(
             source_filename=filename,
             idempotency_key=key,
             raw_csv=text if source_format == "csv" else None,
-            records=None,
+            records=parsed_json_records,
             authorized_scope_confirmed=authorized_scope_confirmed,
         )
     except PermissionError as exc:

@@ -282,3 +282,90 @@ Execute **Phase 2 (Dependencies, Runtime & Container Hygiene)** for `E:\cortex-r
 - Run `docker compose -f backend/docker-compose.yml up -d --build` on host to verify live PostgreSQL 16, Redis 7, `alembic upgrade head`, API, and worker healthchecks.
 - Consider removing unreferenced `services\api\.venv` (~127.2 MB) once confirmed unused.
 - Rollback: restore `Dockerfile`, `docker-compose.yml`, `.env.example`, `requirements.txt`, `pyproject.toml`, and `workers/*.py` via `git diff` / `git checkout`, and remove `backend/.dockerignore` and `backend/requirements-dev.txt`.
+
+---
+
+## Session 005 — `2026-12-25T18:45–18:50+05:30`
+
+### User / Orchestrator Prompt
+Execute **Phase 3 (Test Coverage & CI Gates)** for `E:\cortex-risk-intelligence\backend`: decisions & RBAC tests (`override_priority`, `sla_exception`), mocked live HTTP enrichment resilience tests (`429`, `500`, timeout, valid, partial, stale), multipart upload + `asset_service.update_asset` + worker queue/signal tests, GitHub Actions CI workflow (`.github/workflows/backend-ci.yml`), update `IMPLEMENTATION.md` and `SESSION_LOG.md`, and reconfirm `services\api\.venv` reference status. Keep all feature flags `False` and do not modify ML placeholder contracts or `0001_initial_schema.py`.
+
+### Edited Files & Diff Summary
+- **Bug Fix:** `backend/app/api/ingestion.py`: `POST /api/v1/ingestions/upload` previously passed `records=None` for `.json` uploads (silently dropping uploaded JSON payloads). Now parses uploaded JSON via `JSONScannerAdapter().parse(text)` (returns `400` on invalid JSON) and uses `HTTP_413_CONTENT_TOO_LARGE`.
+- **New Test Modules (+7 tests, 19 → 26 total):**
+  - `backend/tests/test_decisions_and_rbac.py`: `override_priority` and `sla_exception` success paths, missing `new_priority_band` (`400`), short `reason` (`422`), `analyst` blocked from `sla_exception` (`403`), `viewer`/`asset_owner` blocked (`403`), cross-tenant `404`.
+  - `backend/tests/test_enrichment_http.py`: mocked `httpx.Client` with `ENRICHMENT_LIVE_HTTP_ENABLED=True` for valid NVD/KEV/EPSS payloads (`fresh`), `429`/`500`/`TimeoutException` (`missing` + 3 `source_errors`), partial responses (`partial`), and stale timestamps (`stale`).
+  - `backend/tests/test_uploads_assets_workers.py`: multipart CSV & JSON uploads with quarantine + malformed JSON (`400`), `asset_service.update_asset` (partial update, hostname normalization, audit log entry, cross-tenant `404`), `workers/queue.py` in-memory fallback enqueue/dequeue, empty `process_one_*`, and `SIGTERM`/`SIGINT` stop-flag handlers on both workers.
+- **CI Workflow (new):** `.github/workflows/backend-ci.yml` — runs on push/PR touching `backend/**` or the workflow; installs `backend/requirements-dev.txt`; runs `ruff check backend/app backend/tests`; verifies Alembic `upgrade head` → `downgrade base` → `upgrade head` against ephemeral PostgreSQL 16; runs `pytest backend/tests -c backend/pyproject.toml --cov=backend/app --cov-report=term-missing`.
+- **Docs:** Updated `IMPLEMENTATION.md` (Phase 8/CI status, file inventory, 26-test / 86% coverage snapshot, bug fix, remaining gaps) and appended this entry to `SESSION_LOG.md`.
+- **Cleanup Check:** Reconfirmed `services\api\.venv` exists (~127.2 MB) and has **zero references** in `backend/`, `.github/workflows/`, or `README.md` (left untouched pending user approval).
+
+### Key Outputs / Command Results
+- `ruff.exe check backend\app backend\tests` → **`All checks passed!`** (after fixing 1 `UP012` bytes literal in `test_uploads_assets_workers.py`).
+- `python.exe -m pytest backend\tests -c backend\pyproject.toml --cov=backend/app --cov-report=term-missing` → **`26 passed in 9.77s`** (**0 warnings, 86% total coverage**; `enrichment_service.py` 95%, `api/findings.py` 94%, `asset_service.py` 85%, `api/ingestion.py` 77%, `json_adapter.py` 88%, `workers/*` 50–58%).
+- `.github/workflows/backend-ci.yml` YAML validated → **`jobs: ['lint-migrate-test'] steps: 6`**.
+
+### Open Follow-Ups / Rollback Notes
+- Push branch to GitHub to run `Backend CI` live against ephemeral PostgreSQL 16.
+- Optional cleanup: delete unreferenced `services\api\.venv` (~127.2 MB) once confirmed unused.
+- Rollback: remove `.github/workflows/backend-ci.yml` and the 3 new test modules, and revert the `JSONScannerAdapter` edit in `backend/app/api/ingestion.py`.
+
+---
+
+## Session 006 — `2026-12-25T18:52–18:56+05:30`
+
+### User / Orchestrator Prompt
+Execute **Phase 4 (Workers, Scoring Calibration & Storage Durability)** for `E:\cortex-risk-intelligence\backend`: bounded retries/backoff and dead-letter visibility on workers (preserving in-memory fallback), baseline scoring calibration & documentation (including the `50.85` / `P3` worked example), log redaction & diagnostics/observability endpoint, PostgreSQL 16 backup & PITR runbook, and update `IMPLEMENTATION.md` and `SESSION_LOG.md`. Keep all three feature flags `False`, and do not modify ML placeholder contracts or `0001_initial_schema.py`.
+
+### Edited Files & Diff Summary
+- **Worker Reliability & DLQ:**
+  - `backend/app/config.py`: added `worker_max_retries: int = 3` and `worker_retry_backoff_seconds: float = 2.0`.
+  - `backend/app/workers/queue.py`: upgraded to job envelopes (`attempt`, `max_retries`, `enqueued_at`, `next_attempt_at`), exponential backoff retries via `requeue_or_dead_letter()`, per-queue dead-letter queues (`<queue>:dlq`) storing **only** redacted errors + `payload_keys` (no raw tenant payloads), plus `get_queue_depth()`, `get_dead_letter_jobs()`, `get_queue_stats()`, and `clear_in_memory_queues()`.
+  - `backend/app/workers/ingestion_worker.py` & `enrichment_worker.py`: attached `RedactingFilter()`, wrapped processing in `try/except` routing failures through `requeue_or_dead_letter()`, and logged redacted errors without crashing the worker loop.
+- **Scoring Calibration:**
+  - `backend/app/services/scoring_service.py`: added `validate_priority_thresholds()` and calibration metadata inside `RiskScore.explanation` (`missing_threat_intel_weight_pct`, `max_score_without_missing_signals`, `calibration_note`).
+  - `backend/docs/SCORING_CALIBRATION.md` (new): documents formula, weights, thresholds, worked unenriched example (`CVSS 9.8` staging high-criticality = `29.40 + 0 + 0 + 9.75 + 11.70 = 50.85` → `P3`; max unenriched production score = `60.0` → `P2`), and per-org `Policy` calibration steps.
+- **Log Redaction & Diagnostics:**
+  - `backend/app/security/logging.py` (new): `redact_sensitive_text()`, `redact_sensitive_mapping()`, and `RedactingFilter` scrubbing Bearer tokens, JWTs, API keys, passwords, and DB URL credentials.
+  - `backend/app/main.py`: attached `RedactingFilter()` globally and added RBAC-protected (`Permission.VIEW_AUDIT`), tenant-scoped `GET /api/v1/diagnostics` exposing feature flags, queue depths/DLQ metadata, org quarantine counts, `audit_chain` verification status, and scoring calibration constants.
+- **Backup & PITR Runbook:**
+  - `backend/docs/BACKUP_AND_RECOVERY.md` (new): PostgreSQL 16 `pg_dump -Fc` / `pg_restore` drill, SHA-256 checksums, WAL archiving / PITR targets (RPO ≤ 5 min, RTO ≤ 30 min), Redis AOF durability note, and post-restore `/audit-logs/verify` & DLQ checks.
+- **Tests:**
+  - `backend/tests/test_phase4_observability.py` (new): 4 tests covering bounded retries/backoff/DLQ + worker error isolation, `50.85` / `P3` calibration + threshold validation, log redaction, and `GET /api/v1/diagnostics` + `viewer` `403`.
+  - `backend/tests/test_uploads_assets_workers.py`: updated queue assertion to match new retry envelope fields and use `queue.clear_in_memory_queues()`.
+- **Docs:** Updated `IMPLEMENTATION.md` and appended Session 006 to `SESSION_LOG.md`.
+
+### Key Outputs / Command Results
+- `ruff.exe check backend\app backend\tests` → **`All checks passed!`** (after sorting imports in `test_phase4_observability.py`).
+- `python.exe -m pytest backend\tests -c backend\pyproject.toml --cov=backend/app --cov-report=term-missing` → **`30 passed, 0 warnings`** (**86% total coverage**; `queue.py` 71%, `security/logging.py` 89%, `main.py` 80%, `scoring_service.py` 97%).
+
+### Open Follow-Ups / Rollback Notes
+- All 4 hardening phases complete locally. Remaining external steps: run `docker compose -f backend/docker-compose.yml up -d --build` on host, push to trigger GitHub Actions CI against PostgreSQL 16, remove unreferenced `services\api\.venv` (~127.2 MB) when confirmed unused, and plug in external ML team's artifact when delivered.
+- Rollback: revert `config.py`, `main.py`, `scoring_service.py`, `workers/*.py`, and `test_uploads_assets_workers.py`; remove `security/logging.py`, `backend/docs/*.md`, and `test_phase4_observability.py`.
+
+---
+
+## Session 007 — `2026-12-25T19:01–19:05+05:30`
+
+### User / Orchestrator Prompt
+Execute **Phase 5 (ML & LLM Plug-In Release Gate)** for `E:\cortex-risk-intelligence\backend`: strict ML artifact pre-enable check (manifest schema, frozen `v1.0` feature order, checksum/integrity hook, path safety, output range `0.0–1.0`, graceful fallback to `placeholder_no_artifact`), staging checklist in `backend/app/ml/artifacts/README.md`, Agents 01–03 strictly deterministic (`llm_used=False`), Agents 04–05 strict Pydantic/JSON schema + citation/grounding + timeout/token bounds + fallback, release-gate pytest coverage, and update `IMPLEMENTATION.md` & `SESSION_LOG.md`. Keep all three feature flags `False`.
+
+### Edited Files & Diff Summary
+- **ML Artifact Release Gate:**
+  - `backend/app/config.py`: added `ml_require_checksum: bool = False`, `llm_timeout_seconds: float = 15.0`, `llm_max_output_tokens: int = 800`.
+  - `backend/app/ml/predict.py`: added `compute_file_sha256()`, `SUPPORTED_ALGORITHMS` check, `artifact_sha256` format & mismatch verification (mandatory when `require_checksum=True`), `_resolve_safe_artifact_path()` blocking path traversal, `_validate_probability()` rejecting non-finite or out-of-range outputs (`< 0.0` or `> 1.0`) with fallback to `PlaceholderPredictor`, and `verify_ml_artifact_release()` pre-enable helper.
+  - `backend/app/ml/artifacts/README.md`: added `artifact_sha256` to manifest schema, updated validation rules (1–8), and added the step-by-step staging enablement & rollback checklist.
+- **LLM Adapter Release Boundary (Agents 04 & 05 Only):**
+  - `backend/app/agents/contracts.py`: added strict `extra="forbid"` schemas (`LLMRemediationStepsOutput`, `LLMReportSummaryOutput`), `_UNSAFE_DIRECTIVE_RE`, and `invoke_llm_bounded()` enforcing timeout (`ThreadPoolExecutor`), output character/token budget, schema validation, grounded citation subset check, and unsafe-directive blocking. Agents 01–03 remain completely untouched and deterministic (`llm_used=False`).
+  - `backend/app/agents/remediation_assistant.py` & `reporting_assistant.py`: routed optional LLM calls through `invoke_llm_bounded()` with deterministic grounded template fallback on any failure.
+- **Tests & Docs:**
+  - `backend/tests/test_phase5_release_gates.py` (new): 3 tests covering valid SHA-256 release gate, checksum mismatch, missing required checksum, path traversal blocking, out-of-range/NaN/inf probabilities, Agents 01–03 vs 04–05 separation, valid grounded LLM output, malformed extra-key schema, hallucinated citation, unsafe autonomous directive, oversized output, and timeout fallback.
+  - `IMPLEMENTATION.md`: updated Phases 6–8 status, inventory, 33-test / 87% coverage snapshot, and added **§6 Staging Rehearsal & Release-Gate Checklist** (including `GET /api/v1/audit-logs/verify`, `GET /api/v1/diagnostics`, and rollback steps).
+
+### Key Outputs / Command Results
+- `ruff.exe check backend\app backend\tests` → **`All checks passed!`** (after sorting imports in `test_phase5_release_gates.py`).
+- `python.exe -m pytest backend\tests -c backend\pyproject.toml --cov=backend/app --cov-report=term-missing` → **`33 passed in 11.10s`** (**0 warnings, 87% total coverage**; `agents/contracts.py` 99%, `agents/remediation_assistant.py` 94%, `agents/reporting_assistant.py` 100%, `ml/predict.py` 80%).
+
+### Open Follow-Ups / Rollback Notes
+- All 5 hardening phases are complete and verified locally. Ready for host `docker compose` staging rehearsal, GitHub Actions CI run against PostgreSQL 16, and external ML artifact delivery when ready.
+- Rollback: revert `config.py`, `ml/predict.py`, `ml/artifacts/README.md`, `agents/{contracts,remediation_assistant,reporting_assistant}.py`, and remove `tests/test_phase5_release_gates.py`.

@@ -2,14 +2,18 @@
 
 The real ML model (XGBoost/LightGBM + SHAP) is developed externally by the ML
 team and dropped into `app/ml/artifacts/` alongside a `manifest.json` matching
-`app/ml/artifacts/README.md`. Until a valid artifact is present, this module
-returns `PlaceholderPredictor` and NEVER fabricates an ML prediction.
+`app/ml/artifacts/README.md`. Until a valid artifact is present and passes
+release-gate checks (schema, v1.0 feature order, path safety, checksum, finite
+[0.0, 1.0] output), this module returns `PlaceholderPredictor` and NEVER
+fabricates an ML prediction.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +29,19 @@ REQUIRED_MANIFEST_KEYS: tuple[str, ...] = (
     "feature_schema_version",
     "artifact_file",
 )
+SUPPORTED_ALGORITHMS: frozenset[str] = frozenset(
+    {"xgboost", "lightgbm", "sklearn", "linear_json"}
+)
+_SHA256_RE = re.compile(r"^[a-fA-F0-9]{64}$")
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Compute SHA-256 hex digest of an artifact file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest().lower()
 
 
 @dataclass(frozen=True)
@@ -78,6 +95,19 @@ class PlaceholderPredictor(BaseRiskPredictor):
         )
 
 
+def _validate_probability(raw_prob: Any, model_version: str) -> tuple[float | None, str | None]:
+    try:
+        prob = float(raw_prob)
+    except (TypeError, ValueError):
+        return None, f"Artifact '{model_version}' returned non-numeric probability '{raw_prob}'."
+    if not math.isfinite(prob) or not (0.0 <= prob <= 1.0):
+        return (
+            None,
+            f"Artifact '{model_version}' probability {prob} is outside valid range [0.0, 1.0].",
+        )
+    return prob, None
+
+
 class ArtifactRiskPredictor(BaseRiskPredictor):
     """Predictor backed by an external model artifact + validated `manifest.json`.
 
@@ -109,7 +139,7 @@ class ArtifactRiskPredictor(BaseRiskPredictor):
         numeric_row = to_numeric_row(features)
 
         if self.algorithm == "linear_json" and self._linear_params is not None:
-            weights = self._linear_params["weights"]
+            weights = self._linear_params.get("weights", [])
             if len(weights) != len(FEATURE_NAMES):
                 return PredictionResult(
                     available=False,
@@ -124,7 +154,14 @@ class ArtifactRiskPredictor(BaseRiskPredictor):
                 std = float(stds[j]) or 1.0
                 z += float(w) * ((numeric_row[j] - float(means[j])) / std)
             z = max(-35.0, min(35.0, z))
-            prob = 1.0 / (1.0 + math.exp(-z))
+            prob, err = _validate_probability(1.0 / (1.0 + math.exp(-z)), self.model_version)
+            if err or prob is None:
+                return PredictionResult(
+                    available=False,
+                    ml_status="placeholder_no_artifact",
+                    model_version="placeholder",
+                    reason=err,
+                )
             contributions = explain_prediction(
                 algorithm=self.algorithm,
                 numeric_row=numeric_row,
@@ -133,7 +170,7 @@ class ArtifactRiskPredictor(BaseRiskPredictor):
             return PredictionResult(
                 available=True,
                 ml_status="loaded",
-                model_score=round(max(0.0, min(100.0, prob * 100.0)), 2),
+                model_score=round(prob * 100.0, 2),
                 probability=round(prob, 4),
                 confidence=round(max(prob, 1.0 - prob), 4),
                 model_version=self.model_version,
@@ -142,8 +179,15 @@ class ArtifactRiskPredictor(BaseRiskPredictor):
             )
 
         try:
-            prob = float(self._model.predict_proba([numeric_row])[0][1])
-            prob = max(0.0, min(1.0, prob))
+            raw_prob = self._model.predict_proba([numeric_row])[0][1]
+            prob, err = _validate_probability(raw_prob, self.model_version)
+            if err or prob is None:
+                return PredictionResult(
+                    available=False,
+                    ml_status="placeholder_no_artifact",
+                    model_version="placeholder",
+                    reason=err,
+                )
             contributions = explain_prediction(
                 model=self._model,
                 algorithm=self.algorithm,
@@ -184,10 +228,12 @@ def _find_manifest_path(root: Path, model_version: str | None) -> Path | None:
     return manifests[-1] if manifests else None
 
 
-def _validate_manifest(manifest: dict[str, Any]) -> str | None:
+def _validate_manifest(manifest: dict[str, Any], *, require_checksum: bool) -> str | None:
     for key in REQUIRED_MANIFEST_KEYS:
         if not manifest.get(key):
             return f"Manifest missing required field '{key}'."
+    if manifest["algorithm"] not in SUPPORTED_ALGORITHMS:
+        return f"Unsupported artifact algorithm '{manifest['algorithm']}'."
     if manifest["feature_schema_version"] != FEATURE_SCHEMA_VERSION:
         return (
             f"Incompatible feature_schema_version '{manifest['feature_schema_version']}' "
@@ -196,14 +242,32 @@ def _validate_manifest(manifest: dict[str, Any]) -> str | None:
     declared_features = manifest.get("feature_names")
     if declared_features is not None and list(declared_features) != list(FEATURE_NAMES):
         return "Manifest feature_names order does not match frozen v1.0 feature contract."
+    expected_sha = manifest.get("artifact_sha256")
+    if require_checksum and not expected_sha:
+        return "Manifest missing required 'artifact_sha256' checksum for release gate."
+    if expected_sha is not None and not _SHA256_RE.match(str(expected_sha)):
+        return "Manifest 'artifact_sha256' must be a 64-character hex SHA-256 digest."
     return None
+
+
+def _resolve_safe_artifact_path(root: Path, artifact_file: str) -> Path | None:
+    root_resolved = root.resolve()
+    candidate = (root_resolved / artifact_file).resolve()
+    try:
+        candidate.relative_to(root_resolved)
+    except ValueError:
+        return None
+    return candidate
 
 
 def load_model_artifact(
     artifacts_dir: str | None = None,
     model_version: str | None = None,
+    *,
+    require_checksum: bool | None = None,
 ) -> BaseRiskPredictor:
     """Load a verified external model artifact or return `PlaceholderPredictor`."""
+    enforce_checksum = settings.ml_require_checksum if require_checksum is None else require_checksum
     root = Path(artifacts_dir or settings.ml_artifacts_dir)
     if not root.exists():
         return PlaceholderPredictor(reason=f"Artifacts directory '{root}' does not exist.")
@@ -220,7 +284,7 @@ def load_model_artifact(
     if not isinstance(manifest, dict):
         return PlaceholderPredictor(reason="Manifest JSON must be an object.")
 
-    validation_error = _validate_manifest(manifest)
+    validation_error = _validate_manifest(manifest, require_checksum=enforce_checksum)
     if validation_error:
         return PlaceholderPredictor(reason=validation_error)
 
@@ -232,11 +296,26 @@ def load_model_artifact(
             )
         )
 
-    artifact_path = root / str(manifest["artifact_file"])
+    artifact_path = _resolve_safe_artifact_path(root, str(manifest["artifact_file"]))
+    if artifact_path is None:
+        return PlaceholderPredictor(
+            reason="Manifest 'artifact_file' escapes artifacts directory (path traversal blocked)."
+        )
     if not artifact_path.exists():
         return PlaceholderPredictor(
             reason=f"Manifest references missing artifact file '{artifact_path.name}'."
         )
+
+    expected_sha = manifest.get("artifact_sha256")
+    if expected_sha:
+        actual_sha = compute_file_sha256(artifact_path)
+        if actual_sha != str(expected_sha).lower():
+            return PlaceholderPredictor(
+                reason=(
+                    f"Artifact SHA-256 checksum mismatch for '{artifact_path.name}' "
+                    f"(expected {str(expected_sha).lower()[:12]}..., got {actual_sha[:12]}...)."
+                )
+            )
 
     try:
         return ArtifactRiskPredictor(manifest=manifest, artifact_path=artifact_path)
@@ -244,12 +323,63 @@ def load_model_artifact(
         return PlaceholderPredictor(reason=f"Failed to load artifact '{artifact_path.name}': {exc}")
 
 
+def verify_ml_artifact_release(
+    *,
+    artifacts_dir: str | None = None,
+    model_version: str | None = None,
+    require_checksum: bool = True,
+    probe_features: dict[str, float | None] | None = None,
+) -> dict[str, Any]:
+    """Strict pre-enable release-gate check before flipping `ML_ENABLED=true`."""
+    predictor = load_model_artifact(
+        artifacts_dir=artifacts_dir,
+        model_version=model_version,
+        require_checksum=require_checksum,
+    )
+    if isinstance(predictor, PlaceholderPredictor):
+        return {
+            "ready": False,
+            "ml_status": "placeholder_no_artifact",
+            "model_version": "placeholder",
+            "errors": [predictor.reason],
+            "sha256": None,
+        }
+
+    assert isinstance(predictor, ArtifactRiskPredictor)
+    sample = probe_features or {name: 0.5 for name in FEATURE_NAMES}
+    probe = predictor.predict(sample)
+    if not probe.available or probe.probability is None or not (0.0 <= probe.probability <= 1.0):
+        return {
+            "ready": False,
+            "ml_status": "placeholder_no_artifact",
+            "model_version": predictor.model_version,
+            "errors": [probe.reason or "Probe inference failed release-gate check."],
+            "sha256": compute_file_sha256(predictor.artifact_path),
+        }
+
+    return {
+        "ready": True,
+        "ml_status": "loaded",
+        "model_version": predictor.model_version,
+        "algorithm": predictor.algorithm,
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "probe_probability": probe.probability,
+        "sha256": compute_file_sha256(predictor.artifact_path),
+        "errors": [],
+    }
+
+
 def predict_risk_score(
     *,
     features: dict[str, float | None],
     artifacts_dir: str | None = None,
     model_version: str | None = None,
+    require_checksum: bool | None = None,
 ) -> PredictionResult:
     """Convenience helper loading the active predictor (or placeholder) and scoring."""
-    predictor = load_model_artifact(artifacts_dir=artifacts_dir, model_version=model_version)
+    predictor = load_model_artifact(
+        artifacts_dir=artifacts_dir,
+        model_version=model_version,
+        require_checksum=require_checksum,
+    )
     return predictor.predict(features)

@@ -7,17 +7,17 @@
 
 ## 1. Current Status & Last Update
 
-- **Last Updated:** `2026-12-25T18:40+05:30`
+- **Last Updated:** `2026-12-25T19:05+05:30`
 - **Active Branch / Repo Root:** `e:\cortex-risk-intelligence` (new modular monolith created under `backend/`)
 - **Roadmap Status (8-Phase Architecture Blueprint):**
   - Phase 1 (Discovery & Contracts): **Completed** — blueprint contradictions resolved, typed Pydantic/ORM/agent contracts defined.
   - Phase 2 (Foundation): **Completed & Hardened (Phase 1 Auth/Config + Phase 2 Runtime/Container Hygiene)** — FastAPI skeleton, fail-fast non-dev config validation (`SECRET_KEY`, `DEBUG=False`, explicit `CORS_ORIGINS`), `ALLOW_PUBLIC_REGISTRATION=false` default, Redis/in-memory login rate limiter (`429`), security headers + HSTS + `413` body size guard, SQLAlchemy 2.0 ORM, Alembic `0001_initial_schema`, bcrypt/JWT auth, audited RBAC & tenant scoping across every mutation route, hash-chained audit logger, production-safe non-root `Dockerfile` (no `--reload`, `exec uvicorn`, worker count & graceful shutdown), `.dockerignore`, hardened `docker-compose.yml` (PG 16 + Redis 7 + API/worker healthchecks & `stop_grace_period`), `SIGTERM`/`SIGINT` graceful worker shutdown, and split `requirements.txt` (runtime) / `requirements-dev.txt` (test/lint).
   - Phase 3 (Ingestion & Normalization): **Completed** — CSV/JSON adapters, idempotency keys, SHA-256 deduplication, separate `raw_finding_payloads` provenance, `quarantined_records`, auto-created asset missing-context flags.
   - Phase 4 (Enrichment): **Completed (offline-safe default)** — NVD/CISA KEV/EPSS live HTTP adapters behind `ENRICHMENT_LIVE_HTTP_ENABLED=false`, offline `override_intel` bundle support, freshness timestamps, explicit missing-data flags & source errors.
-  - Phase 5 (Baseline Scoring): **Completed** — Transparent weighted baseline scorer (`services/scoring_service.py`), versioned policy weights/thresholds, confidence indicators, priority queue endpoint.
-  - Phase 6 (ML Pipeline): **Placeholder Ready — Awaiting External ML Team Model** — Frozen `v1.0` feature contract (`ml/features.py`), plug-in `BaseRiskPredictor` / `PlaceholderPredictor` / `ArtifactRiskPredictor` + `load_model_artifact()` (`ml/predict.py`), `BaseExplainer` / `PlaceholderExplainer` / `ShapTreeExplainerAdapter` (`ml/explain.py`), `ML_ENABLED=false` default, graceful fallback (`ml_status="placeholder_no_artifact"`), and reference-only stubs moved under `ml/reference/`.
-  - Phase 7 (Bounded Agent Layer & Workflows): **Completed** — Central `orchestrator.py` + Agents 01–05 with strict LLM boundaries and HITL approval gates before ticket creation, priority overrides, SLA exceptions, and remediation transitions.
-  - Phase 8 (Validation & Deploy): **In Progress** — Unit/integration tests & Ruff pass locally on SQLite; live PostgreSQL/Redis Docker integration, XGBoost/LightGBM/SHAP runtime training, load testing, and staging deployment remain.
+  - Phase 5 (Baseline Scoring): **Completed & Calibrated (Phase 4)** — Transparent weighted baseline scorer (`services/scoring_service.py`), `validate_priority_thresholds()`, missing-threat-intel weight metadata in `RiskScore.explanation`, and `backend/docs/SCORING_CALIBRATION.md` (explaining the `50.85` / `P3` worked example for unenriched CVSS 9.8 staging findings).
+  - Phase 6 (ML Pipeline): **Placeholder Ready & Release-Gate Hardened (Phase 5)** — Frozen `v1.0` feature contract (`ml/features.py`), plug-in `BaseRiskPredictor` / `PlaceholderPredictor` / `ArtifactRiskPredictor` + `load_model_artifact()` + `verify_ml_artifact_release()` (`ml/predict.py`) with SHA-256 checksum, path-traversal, and finite `[0.0, 1.0]` probability gates, `ML_ENABLED=false` default, `ML_REQUIRE_CHECKSUM=false` dev default, graceful fallback (`ml_status="placeholder_no_artifact"`), and staging checklist in `ml/artifacts/README.md`.
+  - Phase 7 (Bounded Agent Layer & Workflows): **Completed & Release-Gate Hardened (Phase 5)** — Central `orchestrator.py` + Agents 01–03 strictly deterministic (`llm_used=False`). Agents 04–05 enforce `invoke_llm_bounded()` (`extra="forbid"` Pydantic schemas, timeout, token/char budget, grounded-citation subset check, unsafe-directive regex guardrail) with deterministic fallback and HITL approval gates.
+  - Phase 8 (Validation & Deploy): **All 5 Hardening Phases Complete Locally** — GitHub Actions CI `.github/workflows/backend-ci.yml`, bounded retry/backoff + DLQ workers, secret-redacting log filter, `GET /api/v1/diagnostics`, `BACKUP_AND_RECOVERY.md`, `SCORING_CALIBRATION.md`, and **33 passing tests (0 warnings, 87% coverage)**. Live Docker Compose host rehearsal and staging deploy remain.
 
 ### Active Assumptions & Environment Notes
 - The pre-existing root `.venv` contains core runtime and dev deps (`fastapi`, `sqlalchemy`, `psycopg`, `alembic`, `bcrypt`, `python-jose`, `httpx`, `pytest`, `pytest-cov`, `ruff`). It does **not** yet include optional ML/queue packages (`redis`, `numpy`, `pandas`, `scikit-learn`, `xgboost`, `lightgbm`, `shap`, `joblib`, `langgraph`), which are documented in `backend/requirements-ml.txt` (and `redis` in `backend/requirements.txt`).
@@ -77,8 +77,12 @@
 | `backend/app/integrations/cloud_inventory/base.py` | Read-only cloud inventory connector contract & safe stub |
 | `backend/app/integrations/cmdb/base.py` | Read-only CMDB lookup contract & safe stub |
 | `backend/app/integrations/ticketing/base.py` | Approval-gated ticketing interface & deterministic `jira_stub` |
-| `backend/app/workers/{queue,ingestion_worker,enrichment_worker}.py` | Redis queue with in-memory fallback & worker loops with graceful `SIGTERM`/`SIGINT` shutdown |
-| `backend/tests/conftest.py` & 7 test modules | Pytest suite covering auth/tenancy, Phase 1 hardening, ingestion, enrichment/scoring, ML plug-in, agents/guardrails, remediation/reports |
+| `backend/app/security/logging.py` | Secret/credential redaction helpers & `RedactingFilter` (Bearer, JWT, API keys, passwords, DB URL creds) |
+| `backend/app/workers/{queue,ingestion_worker,enrichment_worker}.py` | Redis/in-memory queue with bounded retries, exponential backoff, redacted DLQ, queue stats, and graceful `SIGTERM`/`SIGINT` workers |
+| `backend/docs/SCORING_CALIBRATION.md` | Formula, weights, thresholds, worked `50.85` / `P3` example, and per-org calibration guide |
+| `backend/docs/BACKUP_AND_RECOVERY.md` | PostgreSQL 16 backup/restore drill, WAL/PITR assumptions, Redis AOF note, and audit-chain post-restore check |
+| `backend/tests/conftest.py` & 12 test modules | Pytest suite covering auth/tenancy, Phase 1 hardening, decisions/RBAC, mocked live HTTP enrichment, uploads/assets/workers, Phase 4 retry/DLQ/calibration/redaction/diagnostics, Phase 5 ML/LLM release gates, ingestion, scoring, ML plug-in, agents, remediation/reports |
+| `.github/workflows/backend-ci.yml` | GitHub Actions CI running Ruff, PostgreSQL 16 Alembic `upgrade/downgrade/upgrade`, and `pytest --cov` using `backend/requirements-dev.txt` |
 | `backend/alembic.ini` | Alembic CLI configuration |
 | `backend/requirements.txt`, `requirements-dev.txt`, `requirements-ml.txt` | Runtime-only deps (reproducible bounds), dev/test/lint deps, and optional ML/LangGraph deps |
 | `backend/pyproject.toml` | Ruff & Pytest configuration (including upstream Starlette/httpx deprecation warning filter) |
@@ -126,25 +130,24 @@
 - `GET/POST /policies`, `PATCH /policies/{policy_id}`
 - `POST/GET /remediations`, `GET/PATCH /remediations/{task_id}`, `POST /remediations/{task_id}/approve`, `POST /remediations/{task_id}/create-ticket`
 - `GET /analytics`, `POST/GET /reports`, `GET /reports/{report_id}`, `GET /reports/{report_id}/export`
-- `POST /workflows/run`, `GET /workflows/{run_id}`, `GET /audit-logs`, `GET /audit-logs/verify`
+- `POST /workflows/run`, `GET /workflows/{run_id}`, `GET /audit-logs`, `GET /audit-logs/verify`, `GET /diagnostics` (`VIEW_AUDIT`, tenant-scoped)
 
 ---
 
 ## 4. Test & Verification Snapshot
 
 - **Ruff (`ruff check backend\app backend\tests`):** `All checks passed!` (0 warnings/errors).
-- **Pytest (`python -m pytest backend\tests -c backend\pyproject.toml`):** **19 passed, 0 failed, 0 warnings** in 4.91s (upstream `StarletteDeprecationWarning` for `httpx` vs `httpx2` isolated in `pyproject.toml`).
+- **Pytest (`python -m pytest backend\tests -c backend\pyproject.toml --cov=backend/app`):** **33 passed, 0 failed, 0 warnings** (**87% total coverage**; `agents/contracts.py` 99%, `agents/remediation_assistant.py` 94%, `agents/reporting_assistant.py` 100%, `ml/predict.py` 80%, `scoring_service.py` 97%, `enrichment_service.py` 95%, `api/findings.py` 94%, `config.py` 100%).
+- **CI Workflow YAML (`yaml.safe_load`):** `.github/workflows/backend-ci.yml` valid (`jobs: ['lint-migrate-test']`, 6 steps).
+- **Bug Caught & Fixed in Phase 3:** `POST /api/v1/ingestions/upload` previously passed `records=None` for `.json` uploads; now parses uploaded JSON via `JSONScannerAdapter().parse(text)` (returns `400` on invalid JSON). Also switched its `413` status constant to `HTTP_413_CONTENT_TOO_LARGE`.
 - **Docker Compose YAML (`yaml.safe_load`):** Validated services `['postgres', 'redis', 'api', 'worker']`.
-- **Docker / PostgreSQL / Alembic Smoke Status:** **Pending host execution** — `docker compose` CLI could not run inside the agent sandbox (`open C:\Users\yugpa\.docker\config.json: Access is denied.`). Note: fresh databases create `risk_scores.ml_status` via `0001_initial_schema.py`; any pre-existing PostgreSQL DB created before Session 002 needs a follow-up migration adding `risk_scores.ml_status VARCHAR(40) NOT NULL DEFAULT 'disabled'`.
-  - Verified: `ML_ENABLED=false` → `ml_status="disabled"`; `ML_ENABLED=true` without artifact → baseline score + `ml_status="placeholder_no_artifact"` + warning flag; dropping mock `manifest.json` + `model.json` into `artifacts/` loads via `/api/v1/findings/{id}/prioritize` with zero route changes; incompatible `feature_schema_version` safely falls back to `PlaceholderPredictor`; Phase 1 fail-fast config validation, closed registration (`403`), login rate limit (`429`), security headers + HSTS + `413` body guard, and cross-tenant/RBAC checks.
-  - Known gaps / untested paths:
-    - Live HTTP enrichment branches in `enrichment_service.py` (tested offline + override bundle; live NVD/KEV/EPSS need mocked HTTP unit tests).
-    - `workers/queue.py`, `workers/ingestion_worker.py`, `workers/enrichment_worker.py` (unit tests pending for queue/signal helpers).
-    - `api/findings.py` `decisions` endpoint: `defer_finding` RBAC denial is tested; `override_priority` and `sla_exception` success/RBAC paths still need direct API tests.
+- **Docker / PostgreSQL / Alembic Smoke Status:** **Pending host execution** (CI workflow covers ephemeral PG 16 Alembic `upgrade/downgrade/upgrade` on push/PR). `docker compose` CLI remains blocked inside the agent sandbox (`Access is denied` on `C:\Users\yugpa\.docker\config.json`). Note: fresh DBs create `risk_scores.ml_status` via `0001_initial_schema.py`; any pre-existing PostgreSQL DB created before Session 002 needs a follow-up migration adding `risk_scores.ml_status VARCHAR(40) NOT NULL DEFAULT 'disabled'`.
+  - Known remaining gaps:
+    - Redis-connected branches in `workers/queue.py` and `security/rate_limit.py` (tested via in-memory fallback).
     - `integrations/cloud_inventory`, `integrations/cmdb` stubs.
     - `xgboost`/`lightgbm`/`shap` artifact execution paths (awaiting external ML team artifact + optional ML runtime).
     - `ml/reference/train.py` training execution is intentionally unexercised in backend tests (reference-only stub).
-    - Live `docker compose up --build` & Alembic `upgrade head` / `downgrade base` against PostgreSQL 16 + Redis 7 (not yet run on host).
+    - Live `docker compose up --build` against PostgreSQL 16 + Redis 7 on host.
 
 ---
 
@@ -162,3 +165,18 @@
    - *Acceptance criteria:* Add MFA/TOTP flow, token refresh endpoint, rate limiting, secret-manager integration for `config_ref`, real Jira/ServiceNow ticketing adapter, and CI workflow (GitHub Actions running `ruff` + `pytest`).
 6. **Frontend Integration (Next.js Dashboard)**
    - *Acceptance criteria:* Connect Next.js/TypeScript UI against `/api/v1/*` OpenAPI schema (`/openapi.json`).
+
+---
+
+## 6. Staging Rehearsal & Release-Gate Checklist
+
+1. **Environment & Secrets:** Set `ENVIRONMENT=staging`, strong random `SECRET_KEY` (≥ 32 chars), `DEBUG=false`, explicit `CORS_ORIGINS` (no `*`), `ALLOW_PUBLIC_REGISTRATION=false`, and keep `ENRICHMENT_LIVE_HTTP_ENABLED=false`, `ML_ENABLED=false`, `LLM_ENABLED=false` for initial smoke.
+2. **Start Stack & Migrate:** `docker compose -f backend/docker-compose.yml up -d --build` → confirm `postgres`, `redis`, `api`, and `worker` are healthy and `alembic upgrade head` completed.
+3. **Core Smoke Checks:**
+   - `GET /health` & `GET /api/v1/health` return `200` with security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Strict-Transport-Security`).
+   - Run auth → asset → CSV/JSON ingestion → offline enrichment → baseline prioritize → remediation draft → HITL approve → ticket stub → verify closure.
+   - Confirm **`GET /api/v1/audit-logs/verify`** returns `{"valid": true}` and **`GET /api/v1/diagnostics`** shows expected quarantine count, `0` dead-letter jobs, and all feature flags `false`.
+4. **Optional ML Enablement Gate:** Only after ML team delivers `manifest.json` (with `artifact_sha256`) + `model.joblib`, run `verify_ml_artifact_release(require_checksum=True)` and verify `"ready": true` before setting `ML_ENABLED=true` & `ML_REQUIRE_CHECKSUM=true`.
+5. **Rollback Steps:**
+   - ML/LLM rollback: flip `ML_ENABLED=false` and/or `LLM_ENABLED=false` and restart `api` — reverts immediately to transparent baseline / deterministic templates.
+   - Container/DB rollback: roll back image tag and restore latest verified `pg_dump -Fc` snapshot per `backend/docs/BACKUP_AND_RECOVERY.md`, then re-run `GET /api/v1/audit-logs/verify`.

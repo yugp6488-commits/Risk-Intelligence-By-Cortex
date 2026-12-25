@@ -6,9 +6,13 @@ post-fix verification checklists. Never executes patches or external tickets.
 
 from __future__ import annotations
 
-from typing import Any
-
-from app.agents.contracts import AgentStepResult, LLMProvider, RemediationDraft
+from app.agents.contracts import (
+    AgentStepResult,
+    LLMProvider,
+    LLMRemediationStepsOutput,
+    RemediationDraft,
+    invoke_llm_bounded,
+)
 from app.database.models import Asset, EnrichmentRecord, Finding, RiskScore
 from app.services.remediation_service import DEFAULT_SLA_DAYS
 
@@ -69,10 +73,12 @@ def run_remediation_assistant(
 
     if llm_provider is not None:
         try:
-            llm_out: dict[str, Any] = llm_provider.generate_structured(
+            validated = invoke_llm_bounded(
+                llm_provider=llm_provider,
                 system_prompt=(
                     "Draft a safe, vendor-grounded remediation plan JSON with keys: "
-                    "recommended_steps (list[str]), caveats (list[str]). "
+                    "recommended_steps (list[str]), caveats (list[str]), "
+                    "referenced_sources (list[str] subset of known_refs). "
                     "Do NOT propose autonomous exploitation, credential use, or unapproved patching."
                 ),
                 context={
@@ -84,11 +90,16 @@ def run_remediation_assistant(
                     "known_refs": refs,
                 },
                 schema_name="RemediationDraftSteps",
+                response_model=LLMRemediationStepsOutput,
+                allowed_refs=set(refs) | set(source_refs),
+                reject_unsafe_directives=True,
             )
-            if isinstance(llm_out.get("recommended_steps"), list) and llm_out["recommended_steps"]:
-                recommended_steps = [str(s) for s in llm_out["recommended_steps"]]
-                caveats.extend(str(c) for c in llm_out.get("caveats", []))
-                generation_mode = "llm_grounded"
+            cleaned_steps = [s.strip() for s in validated.recommended_steps if s.strip()]
+            if not cleaned_steps:
+                raise ValueError("LLM returned only blank remediation steps.")
+            recommended_steps = cleaned_steps
+            caveats.extend(c.strip() for c in validated.caveats if c.strip())
+            generation_mode = "llm_grounded"
         except Exception as exc:  # noqa: BLE001
             caveats.append(f"LLM drafting unavailable ({exc}); used deterministic grounded template.")
 

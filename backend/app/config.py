@@ -49,8 +49,11 @@ class Settings(BaseSettings):
         "postgresql+psycopg://cortex:cortex_dev_password@localhost:5432/cortex_db"
     )
     sql_echo: bool = False
+    # Queue / cache & worker retry policy
     redis_url: str = "redis://localhost:6379/0"
     use_redis_queue: bool = False
+    worker_max_retries: int = 3
+    worker_retry_backoff_seconds: float = 2.0
 
     # Security & JWT
     secret_key: str = "CHANGE_ME_IN_PRODUCTION_USE_32_PLUS_CHAR_SECRET_KEY"
@@ -88,6 +91,7 @@ class Settings(BaseSettings):
     ml_enabled: bool = False
     ml_artifacts_dir: str = "app/ml/artifacts"
     ml_active_model_version: str | None = None
+    ml_require_checksum: bool = False
     baseline_model_version: str = "baseline-weighted-v1.0"
 
     # LLM settings (strictly reserved for Agents 4 and 5)
@@ -95,6 +99,8 @@ class Settings(BaseSettings):
     llm_provider: Literal["none", "openai", "anthropic", "gemini"] = "none"
     llm_model: str = ""
     llm_api_key: str | None = None
+    llm_timeout_seconds: float = 15.0
+    llm_max_output_tokens: int = 800
 
     @model_validator(mode="after")
     def validate_non_dev_security(self) -> Self:

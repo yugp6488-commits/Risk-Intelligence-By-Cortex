@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.agents.contracts import AgentStepResult, LLMProvider, ReportDraft
+from app.agents.contracts import (
+    AgentStepResult,
+    LLMProvider,
+    LLMReportSummaryOutput,
+    ReportDraft,
+    invoke_llm_bounded,
+)
 
 
 def run_reporting_assistant(
@@ -36,19 +42,26 @@ def run_reporting_assistant(
 
     if llm_provider is not None:
         try:
-            llm_out: dict[str, Any] = llm_provider.generate_structured(
+            validated = invoke_llm_bounded(
+                llm_provider=llm_provider,
                 system_prompt=(
                     "Write a concise, factual executive security summary JSON with keys: "
-                    "executive_summary (str), additional_caveats (list[str]). "
+                    "executive_summary (str), additional_caveats (list[str]), "
+                    "cited_source_refs (list[str] subset of source_refs). "
                     "Cite only numbers provided in context; never invent findings or exploit claims."
                 ),
-                context={"report_type": report_type, "metrics": analytics_snapshot},
+                context={
+                    "report_type": report_type,
+                    "metrics": analytics_snapshot,
+                    "source_refs": source_refs,
+                },
                 schema_name="ReportExecutiveSummary",
+                response_model=LLMReportSummaryOutput,
+                allowed_refs=set(source_refs),
             )
-            if isinstance(llm_out.get("executive_summary"), str) and llm_out["executive_summary"].strip():
-                executive_summary = llm_out["executive_summary"].strip()
-                caveats.extend(str(c) for c in llm_out.get("additional_caveats", []))
-                generation_mode = "llm_grounded"
+            executive_summary = validated.executive_summary.strip()
+            caveats.extend(c.strip() for c in validated.additional_caveats if c.strip())
+            generation_mode = "llm_grounded"
         except Exception as exc:  # noqa: BLE001
             caveats.append(f"LLM summarization unavailable ({exc}); used deterministic data summary.")
 

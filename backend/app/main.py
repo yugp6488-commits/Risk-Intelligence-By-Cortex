@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
@@ -23,12 +24,20 @@ from app.api import (
 )
 from app.api.deps import require_perm
 from app.config import settings
-from app.database.models import AuditLog, WorkflowRun
+from app.database.models import AuditLog, QuarantinedRecord, WorkflowRun
 from app.database.schemas import AuditLogResponse, WorkflowRunRequest, WorkflowRunResponse
 from app.database.session import get_db
 from app.security.audit import verify_audit_chain
 from app.security.authorization import Permission
+from app.security.logging import RedactingFilter
 from app.security.tenant_scope import TenantContext, get_scoped_or_404
+from app.services.scoring_service import DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS
+from app.workers.enrichment_worker import QUEUE_NAME as ENRICHMENT_QUEUE
+from app.workers.ingestion_worker import QUEUE_NAME as INGESTION_QUEUE
+from app.workers.queue import get_queue_stats
+
+# Ensure tokens, API keys, and embedded DB credentials are scrubbed from logs.
+logging.getLogger().addFilter(RedactingFilter())
 
 app = FastAPI(
     title=settings.app_name,
@@ -188,3 +197,51 @@ def verify_org_audit_chain(
 ):
     """Verify integrity of the organization's SHA-256 hash-chained audit trail."""
     return verify_audit_chain(db, ctx.organization_id)
+
+
+@app.get(f"{prefix}/diagnostics", tags=["Health"])
+def get_diagnostics(
+    ctx: TenantContext = Depends(require_perm(Permission.VIEW_AUDIT)),
+    db: Session = Depends(get_db),
+):
+    """Tenant-scoped operational diagnostics (queues, DLQ, quarantine, audit integrity)."""
+    open_quarantine = (
+        db.query(QuarantinedRecord)
+        .filter(
+            QuarantinedRecord.organization_id == ctx.organization_id,
+            QuarantinedRecord.resolution_status == "open",
+        )
+        .count()
+    )
+    resolved_quarantine = (
+        db.query(QuarantinedRecord)
+        .filter(
+            QuarantinedRecord.organization_id == ctx.organization_id,
+            QuarantinedRecord.resolution_status != "open",
+        )
+        .count()
+    )
+    max_without_ti = round(
+        (1.0 - (DEFAULT_WEIGHTS["kev"] + DEFAULT_WEIGHTS["epss"])) * 100.0, 2
+    )
+    return {
+        "organization_id": ctx.organization_id,
+        "environment": settings.environment,
+        "feature_flags": {
+            "enrichment_live_http_enabled": settings.enrichment_live_http_enabled,
+            "ml_enabled": settings.ml_enabled,
+            "llm_enabled": settings.llm_enabled,
+        },
+        "queues": get_queue_stats((INGESTION_QUEUE, ENRICHMENT_QUEUE)),
+        "quarantine": {
+            "open_count": open_quarantine,
+            "resolved_count": resolved_quarantine,
+        },
+        "audit_chain": verify_audit_chain(db, ctx.organization_id),
+        "scoring_calibration": {
+            "default_weights": DEFAULT_WEIGHTS,
+            "default_thresholds": DEFAULT_THRESHOLDS,
+            "max_score_without_threat_intel": max_without_ti,
+        },
+        "generated_at": datetime.now(UTC).isoformat(),
+    }

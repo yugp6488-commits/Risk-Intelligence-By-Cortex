@@ -134,6 +134,19 @@ def compute_baseline_score(
     }
 
 
+def validate_priority_thresholds(thresholds: dict[str, float]) -> dict[str, float]:
+    """Validate strictly ordered priority thresholds (P1 > P2 > P3 >= P4 >= 0)."""
+    p1 = float(thresholds.get("P1", DEFAULT_THRESHOLDS["P1"]))
+    p2 = float(thresholds.get("P2", DEFAULT_THRESHOLDS["P2"]))
+    p3 = float(thresholds.get("P3", DEFAULT_THRESHOLDS["P3"]))
+    p4 = float(thresholds.get("P4", DEFAULT_THRESHOLDS["P4"]))
+    if not (100.0 >= p1 > p2 > p3 >= p4 >= 0.0):
+        raise ValueError(
+            "Priority thresholds must satisfy 100 >= P1 > P2 > P3 >= P4 >= 0."
+        )
+    return {"P1": p1, "P2": p2, "P3": p3, "P4": p4}
+
+
 def map_score_to_band(score: float, thresholds: dict[str, float]) -> str:
     if score >= thresholds.get("P1", 80.0):
         return "P1"
@@ -251,6 +264,21 @@ def score_finding(
         RiskScore.is_current.is_(True),
     ).update({"is_current": False})
 
+    weights_used = baseline["weights_used"]
+    missing_ti_weight = 0.0
+    if "missing_kev_status" in scoring_flags:
+        missing_ti_weight += float(weights_used.get("kev", 0.0))
+    if "missing_epss" in scoring_flags:
+        missing_ti_weight += float(weights_used.get("epss", 0.0))
+    max_without_ti = round((1.0 - missing_ti_weight) * 100.0, 2)
+    calibration_note = (
+        f"Threat-intel signals missing ({round(missing_ti_weight * 100.0, 1)}% of total weight "
+        f"conservatively scored 0.0; effective ceiling without them is {max_without_ti}/100). "
+        "See backend/docs/SCORING_CALIBRATION.md."
+        if missing_ti_weight > 0
+        else "All threat-intel weighting signals present."
+    )
+
     risk_score = RiskScore(
         organization_id=organization_id,
         finding_id=finding.id,
@@ -272,7 +300,10 @@ def score_finding(
                 f"Priority {priority_band} (score {effective_score}/100, "
                 f"confidence {baseline['confidence_level']})."
             ),
-            "weights_used": baseline["weights_used"],
+            "weights_used": weights_used,
+            "missing_threat_intel_weight_pct": round(missing_ti_weight * 100.0, 1),
+            "max_score_without_missing_signals": max_without_ti,
+            "calibration_note": calibration_note,
             "ml_status": ml_status,
             "ml_note": ml_reason,
             "evidence_note": (
