@@ -179,4 +179,4 @@
 4. **Optional ML Enablement Gate:** Only after ML team delivers `manifest.json` (with `artifact_sha256`) + `model.joblib`, run `verify_ml_artifact_release(require_checksum=True)` and verify `"ready": true` before setting `ML_ENABLED=true` & `ML_REQUIRE_CHECKSUM=true`.
 5. **Rollback Steps:**
    - ML/LLM rollback: flip `ML_ENABLED=false` and/or `LLM_ENABLED=false` and restart `api` — reverts immediately to transparent baseline / deterministic templates.
-   - Container/DB rollback: roll back image tag and restore latest verified `pg_dump -Fc` snapshot per `backend/docs/BACKUP_AND_RECOVERY.md`, then re-run `GET /api/v1/audit-logs/verify`.
+   - Container/DB rollback: roll back image tag and restore latest verified `pg_dump -Fc` snapshot per `backend/docs/BACKUP_AND_RECOVERY.md`, then re-run `GET /api/v1/audit-logs/verify`
