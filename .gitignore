@@ -1,0 +1,39 @@
+# Python / Backend
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local databases & secrets
+backend/.env
+backend/.env.*
+!backend/.env.example
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+
+# Node / Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/.env*.local
+frontend/tsconfig.tsbuildinfo
+*.tsbuildinfo
+
+# ML large binary artifacts
+backend/app/ml/artifacts/*.joblib
+backend/app/ml/artifacts/*.pkl
+backend/app/ml/artifacts/*.json
+
+# Archives, logs & OS/editor files
+*.zip
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
